@@ -1,0 +1,8 @@
+{
+  "name": "医学练习本",
+  "description": "A medical statistics practice app with chapter-based drills, a smart mistake notebook, timed mock exams, and AI-powered explanations to help you master every weak point.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

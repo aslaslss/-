@@ -1,11 +1,209 @@
-<div align="center">
+# 医考精练 — 通用医学刷题、错题本与多模态 AI 伴学平台
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+**医考精练**是一款面向临床医学、基础医学、医学统计学、药学与预防医学等多学科备考的全能交互式刷题与 AI 伴学 Web 应用。项目开箱内置**临床医学概论**（6 大篇 141 题）与**医学统计学**（9 大章节 75 题）两套完整题库，支持文本、截图、PDF、Excel 多渠道智能导题与无限扩展自定义题库，并融合了 **4 引擎悬浮学伴（2D 纸片人 / 3D 手办 / Live2D / VRM·GLB）**、**SillyTavern 兼容酒馆角色互动**、**动作实验室**、**三大趣味挑战**以及 **Cloudflare Pages 同源直连代理**。
 
-  <h1>Built with AI Studio</h2>
+---
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## 核心特色全景
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+### 1. 全题型刷题体系、多题库隔离与智能错题本
+- **双内置精品题库（共 216 题）**：
+  - **临床医学概论（默认）**：覆盖诊断学基础、内科学、外科学、妇产科学、儿科学、急诊与急救医学 6 大篇，共 **141 题**。
+  - **医学统计学**：覆盖 9 大核心章节，共 **75 题**（含 48 道课程原题与 27 道期末高频补充题）。
+- **6 大全题型原生判定**：支持单选题、多选题（顺序无关判定）、填空题（多空与等价同义答案识别）、名词解释、简答题、综合计算 / 案例分析题。
+- **三模式流畅刷题体验**：
+  - 支持**刷题自测**、**背题解析**与**闪卡翻转**三大模式，提供章节/题型筛选、乱序刷题、答对自动下一题与做题进度自动续接。
+  - 独立稳定的切题导航底栏与防快滑剧透机制，支持 `A–E` 选答、`←/→` 快速切题；针对移动端优化了选项区触控滑动与点击判定。
+  - 内置 Web Audio 合成互动音效（答题反馈、连击升级等），支持独立开关与音量调节。
+- **逐题笔记与 AI 精华钉选**：每道题按 `题库ID::题号` 独立保存个人笔记，可将 AI 助教的解析、记忆口诀一键钉选（Pin）入本题笔记并自动去重。
+- **智能错题本**：自动记录错题与误选轨迹，支持自定义「跨模式累计答对 N 次自动移出（默认 3 次）」、顽固错题标记、归档/恢复，以及一键发起错题专项模拟考。
+- **多题库独立协作**：支持新建、切换、克隆、合并去重与 JSON 导入导出，各题库学习进度、错题与笔记完全隔离。
 
-</div>
+---
+
+### 2. 全能导题引擎（AI 多模态 / PDF / Excel）、本地质检与一键修题
+- **多渠道智能导题**：
+  - **AI 文本 / 截图导题**：粘贴杂乱题干或上传多张题目截图，自动结构化提取题型、选项、答案、考点与解析；支持文末参考答案自动回填，默认严格忠实原文防编造，也可按需开启 AI 规范补全。
+  - **本地 PDF 纯客户端解析**：内置 `pdfjs-dist` 本地打包 Worker（零外部 CDN 依赖），自动提取文字型 PDF；遇到扫描版 PDF 时智能识别并分批转图交由多模态 AI 识别入库。
+  - **Excel / CSV 批量导入**：内置 `xlsx` 解析器、智能表头映射及标准模板一键下载。
+- **题库质检审计与 AI 精准修题**：
+  - 本地质量校验引擎自动筛查占位符选项、答案越界、选项重复、题干残缺或解析缺失等问题。
+  - 支持单题弹窗精修、批量 AI 修题与全库深度核校，修复前自动保留快照，支持一键回滚。
+- **AI 定向组卷**：结合当前错题分布、薄弱章节或指定主题实时出题，支持作为临时模拟卷演练或一键保存入题库。
+
+---
+
+### 3. 标准模拟考与三大趣味刷题挑战
+- **标准模拟测验**：支持快速抽测、全库测试、分章测试、错题重测及 AI 临时组卷，自动计时并完整记录历次成绩与正确率变化。
+- **三大趣味挑战模式**（可在专注模式下自动隐藏）：
+  - **命运肉鸽冲塔**：答对逐层攀升、刷新最高层数，结合连击增益与策略道具博弈。
+  - **审稿人论文保卫战**：模拟期刊投稿审稿攻防，精准答题冲击更高影响因子（IF）与录用评级。
+  - **极限心跳排位赛**：快节奏高压限时冲分与段位评定。
+- **羁绊特权技联动**：随伴学角色好感度升级解锁实用挑战特权——Lv.2「排雷」、Lv.3「替身护盾」、Lv.4「命运重掷」。
+
+---
+
+### 4. 多模态 AI 助教、费曼学习法与 SillyTavern 酒馆互动
+- **悬浮伴学助教抽屉**：支持桌面端自由拖拽/缩放窗口与移动端适配，支持附带图片/文档附件提问、流式输出、消息编辑与重生成。
+- **高频备考快捷指令**：内置无剧透思路提示、考点与易错陷阱拆解、魔性口诀记忆、基于真实进度的薄弱点诊断、同考点变式出题、公式分步指导，以及可分享的「今日锐评战报」卡片。
+- **费曼反向拷打模式**：AI 扮演爱追问的同学围绕考点抛出常见误解，由你用自己的话讲解，AI 对照采分点按 `S / A / B / C` 评级点评并奖励亲密度。
+- **酒馆自由对话与 SillyTavern 完整兼容**：
+  - 支持导入与导出 **SillyTavern V2 角色卡**（`.json` 及内嵌 `chara` / `ccv3` 元数据的 `.png` 角色卡）。
+  - 支持**多开场白切换**、**世界书（Lorebook）关键词命中动态注入**、**用户人设（User Persona）**、预设对话场景，以及按角色隔离存储的专属闲聊流。
+  - 支持情绪标签自动解析，实时联动悬浮学伴的表情与动作反应。
+- **做题实时点评**：默认关闭以节省额度，开启后可根据答题正误与连击状态弹出贴合角色性格的极简气泡点评。
+
+---
+
+### 5. 伴学角色养成、数据可视化与 27 项荣誉成就
+- **5 位内置原创学伴 + 无限自定义角色**：内置「莉露」「严序导师」「花梨学姐」「凛夜」「奶蛙」5 位性格鲜明的原创伴学角色，可自由创建、编辑与分享角色卡。
+- **Lv.1–Lv.5 亲密度成长与羁绊回忆录**：从「初次结缘」一路成长至「满绩誓约」，随刷题、费曼讲解、每日求签与成就解锁升级，逐步解锁专属称呼、分阶段人设语气、秘密羁绊小剧场与 Lv.5 纪念卡。
+- **学习分析与正向激励**：提供章节知识掌握热力图、每日刷题趋势图、连击狂热（Fever）火焰 HUD、每日考运签、深夜熬夜关怀，以及 **27 项跨题库荣誉成就**与可佩戴荣誉称号。
+
+---
+
+### 6. 四引擎悬浮学伴可视化与创意工坊
+- **四大渲染引擎自由切换**：
+  1. **2D 动态纸片人**：支持完整全身 / 近景特写取景、常态 / Q 版比例、6 种微表情差分（待机 / 开心 / 生气 / 害羞 / 眨眼 / 说话）、**9 种矢量饰品换装**（督学眼镜、提神热咖啡杯、临床听诊器、错题小黑板、深夜小睡帽、专注头戴耳机、萌系猫耳发箍、Fever 酷墨镜、连击金皇冠）及按情境自动穿戴。
+  2. **3D 程序化手办**：基于 Three.js 打造的程序化骨骼模型与摸头、答对、答错互动动画。
+  3. **Live2D 看板娘（PixiJS 6 + `pixi-live2d-display`）**：
+     - 内置「**仙狐 Senko**」Cubism 4 看板娘（带多源 CDN 镜像容错）。
+     - 支持在线 HTTPS `.model3.json / .model.json` 链接、本地 `.zip` 模型包，以及**直接选择本地模型文件夹**内存打包并离线持久化至 IndexedDB。
+     - **深度兼容 VTube Studio（`.vtube.json`）与各类民间打包**：支持非标准入口 JSON（如 `index.json`）内容嗅探、宽松 JSON（自动剥离 UTF-8 BOM / 注释 / 尾逗号）、自动扫描注入未登记的 `.exp3.json` 表情与 `.motion3.json` 动作、缺失 `EyeBlink / LipSync` 分组自动补全、多模型压缩包入口切换，以及 `.moc3` 二进制版本检测与 Cubism 5 友好提示。
+     - **单活跃画布互斥 + WebGL 自愈**：全站严格保证同一时刻仅挂载一个 Live2D 画布（打开 AI 抽屉或角色工作室时自动卸载后台画布，关闭瞬间恢复），并内置 `webglcontextlost / webglcontextrestored` 与切后台回归自愈机制，杜绝透明白屏。
+  4. **自定义 3D 模型（`.vrm / .glb / .gltf`）**：本地上传离线持久化，通过 `@pixiv/three-vrm` 与自适应骨骼绑定引擎自动驱动人形骨骼与内置动画剪辑。
+- **AI 立绘与头像画廊工坊**：统一管理角色外貌 DNA，支持 Google Gemini 生图或对接本地 **ComfyUI**（内置可视化工作流编辑器），自带边缘 BFS 自动抠图去白底、羽化裁边与 IndexedDB 头像画廊管理。
+- **动作实验室（Motion Lab）**：内置沙箱化 JavaScript 动作脚本引擎、可视化分镜时间轴编排器、AI 一键生成/润色动作代码、逐帧时间轴预览与异常熔断保护。
+
+---
+
+### 7. 双通道 AI、国内免梯子直连、多主题与时光胶囊备份
+- **灵活双通道 AI 架构**：
+  - **Google Gemini（填 Key · 无需填写网址）**：内置 **Gemini 4 Hydrogen**、**Gemini 4 Helium**、**Gemini 2.5 Pro**、**Gemini 3.1 Flash Lite** 四款预设模型，支持自定义模型 ID、一键测试连接与拉取账号可用模型列表。
+  - **Cloudflare Pages 同源透明转发**：内置 `functions/api/gemini/[[path]].ts`（同时在本地 Express 中提供同路径 `/api/gemini/*` 转发），部署至 Cloudflare Pages 后自动同源转发至 Google Gemini 上游，原生 `ReadableStream` 无缓冲流式透传，支持国内免梯子直连。
+  - **自定义渠道（OpenAI 兼容 Key / URL）**：支持接入任意 OpenAI 兼容 HTTPS 接口，具备 SSRF 内网地址拦截与「仅当前会话保存 API Key」隐私保护选项。
+- **5 套全局主题与专注模式**：
+  - 提供「学术清雅」「二次元少女」「暗甜酷洛」「黑夜风格」「明黄风格」5 套完整配色主题，支持 60%–120% 主内容区独立缩放与顶部自定义考试倒计时插件。
+  - 一键切换**专注刷题模式**：隐藏悬浮学伴、连击火焰、成就弹窗与趣味游戏入口，切换至极简顶栏并启用内置番茄钟。
+- **时光胶囊全量备份与恢复**：
+  - 一键将全部 `localStorage`（题库、进度、错题、笔记、角色、亲密度、成就、偏好）与 `IndexedDB`（自定义立绘、头像画廊、Live2D ZIP、VRM/GLB 模型）打包导出为单文件 `.zip` 时光胶囊（默认脱敏 API Key，可按需选择包含）。
+  - 支持**全量覆盖恢复**（带写入失败自动回滚）与**增量合并题库与笔记**，并内置 14 天未备份温柔提醒。
+
+---
+
+## 技术栈
+
+| 层级 | 核心技术 |
+| --- | --- |
+| 前端框架 | React 19、TypeScript、Vite 8、Tailwind CSS v4 |
+| 动效与图表 | `motion`、`lucide-react`、`recharts` |
+| 2D / 3D / Live2D | Three.js、`@pixiv/three-vrm`、PixiJS 6、`pixi-live2d-display` |
+| 文档与压缩解析 | `pdfjs-dist`、`xlsx`、`jszip`、`fflate` |
+| 后端与边缘代理 | Node.js、Express 4、`tsx`、`@google/genai`、Cloudflare Pages Functions |
+| 离线持久化 | `localStorage`（结构化学习与配置数据）+ `IndexedDB`（模型与图片二进制资产） |
+| 自动化测试 | Node.js 原生测试框架（`node:test` + `tsx`，覆盖核心判题、解析、备份与渲染逻辑） |
+
+---
+
+## 目录结构概览
+
+```text
+.
+├── functions/
+│   └── api/gemini/[[path]].ts # Cloudflare Pages Functions 同源透明代理（国内直连）
+├── server.ts                  # Express 后端服务、AI 代理与开发态 Vite 中间件
+├── index.html                 # HTML 入口与字体/元信息
+├── vite.config.ts             # Vite 构建配置
+├── public/
+│   ├── favicon.ico            # 站点图标
+│   └── assets/images/         # 静态角色头像资源（如奶蛙默认头像）
+└── src/
+    ├── App.tsx                # 应用主容器、全局状态与单活跃 Live2D 协调
+    ├── index.css              # Tailwind v4 五套主题变量与动效样式
+    ├── components/            # 刷题、模拟考、错题本、游戏、助教、创意工坊与画布组件
+    ├── data/                  # 双内置题库（clinicalMedicine.ts / questions.ts / examSupplements.ts）
+    ├── services/              # Gemini 生图与本地 ComfyUI 工作流服务
+    ├── types/                 # 题库、进度、伴学角色、酒馆与动作脚本 TypeScript 定义
+    ├── utils/                 # 判题、存储、PDF/Excel 导题、Live2D/VTS 解析、时光胶囊、音效与单元测试
+    └── assets/images/         # 内置原创学伴头像与立绘资源
+```
+
+---
+
+## 快速开始
+
+### 1. 安装依赖
+
+```bash
+npm install
+```
+
+### 2. 配置环境变量（可选）
+
+复制 `.env.example` 为 `.env`。你既可以在 `.env` 中配置服务端默认 Key，也可以留空并直接在页面右上角 / AI 助教的「模型设置」中手动填写 Google Gemini API Key 或自定义 OpenAI 兼容渠道：
+
+```env
+GEMINI_API_KEY="YOUR_GEMINI_API_KEY"
+APP_URL="http://localhost:3000"
+```
+
+### 3. 启动开发环境
+
+```bash
+npm run dev
+```
+
+开发服务默认运行在 `http://localhost:3000`。
+
+### 4. 测试、类型检查与生产构建
+
+```bash
+# 运行全部单元测试
+npx tsx --test src/utils/*.test.ts
+
+# TypeScript 静态类型检查
+npm run lint
+
+# 构建前端静态产物
+npm run build
+
+# 启动 Node.js 生产服务
+npm start
+```
+
+---
+
+## 部署至 Cloudflare Pages（支持国内免梯子直连 Gemini）
+
+项目已内置 Cloudflare Pages Functions 透明代理 `functions/api/gemini/[[path]].ts`：
+
+1. 将仓库连接至 **Cloudflare Pages**。
+2. 构建命令填写 `npm run build`，输出目录填写 `dist`。
+3. （可选）如需自定义上游加速节点，可在 Cloudflare Pages 环境变量中配置 `GEMINI_UPSTREAM_BASE`（默认指向 `https://generativelanguage.googleapis.com`）。
+4. 部署完成后，用户在页面「AI 模型设置 → Google Gemini（填 Key）」填入自己的 Google AI Studio API Key，所有请求将自动通过同源 `/api/gemini/*` 转发，无需额外配置代理地址。
+
+---
+
+## 后端与代理接口概览
+
+| 接口路径 | 用途 |
+| --- | --- |
+| `ALL /api/gemini/*` | Gemini 同源透明流式转发（支持 Cloudflare Pages Functions 与 Express） |
+| `GET /api/health` | 服务健康检查 |
+| `POST /api/chat` | 多模态 AI 助教对话、酒馆聊天、费曼评判、战报与实时点评 |
+| `POST /api/extract-questions` | 文本 / 截图 / PDF 多模态题目结构化提取 |
+| `POST /api/repair-questions` | 异常题精准修复与全库深度核校 |
+| `POST /api/generate-questions` | 基于错题与薄弱章节的 AI 定向组卷 |
+| `POST /api/custom-models` | 拉取自定义 OpenAI 兼容渠道可用模型列表 |
+| `POST /api/generate-motion-script` | 动作实验室 AI 生成动作脚本 |
+| `POST /api/rewrite-prompt` | 提示词润色与智能改写 |
+| `POST /api/generate-appearance-dna` | 角色外貌 DNA 提示词生成 |
+| `POST /api/gemini/generate-image` | 角色立绘 / 头像生成接口 |
+
+---
+
+## 数据持久化与隐私说明
+
+- 所有题库、刷题进度、错题轨迹、个人笔记、伴学角色、亲密度、成就以及离线上传的立绘 / Live2D / 3D 模型均保存在当前浏览器的 `localStorage` 与 `IndexedDB` 中，无需绑定账号即可完全离线留存。
+- 建议定期使用内置**「时光胶囊」**功能一键导出 `.zip` 全量备份（默认自动脱敏 API Key，保障分享与迁移安全）。
+- 经由 `/api/gemini/*` 同源代理转发的 `x-goog-api-key` 仅在请求头中透传至上游接口，不写入 URL 参数、不记录日志、不在服务端持久化。

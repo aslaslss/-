@@ -1,0 +1,2187 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: "Plus Jakarta Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-display: "Plus Jakarta Sans", "Noto Sans SC", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-canvas: var(--app-canvas);
+  --color-surface: var(--app-surface);
+  --color-subtle: var(--app-subtle);
+  --color-elevated: var(--app-elevated);
+  --color-line: var(--app-line);
+  --color-line-soft: var(--app-line-soft);
+  --color-ink: var(--app-ink);
+  --color-ink-2: var(--app-ink-2);
+  --color-ink-3: var(--app-ink-3);
+  --color-brand: var(--app-brand);
+  --color-brand-hover: var(--app-brand-hover);
+  --color-brand-soft: var(--app-brand-soft);
+  --color-brand-text: var(--app-brand-text);
+  --color-brand-border: var(--app-brand-border);
+
+  --color-ok-bg: var(--app-ok-bg);
+  --color-ok-border: var(--app-ok-border);
+  --color-ok-text: var(--app-ok-text);
+  --color-ok-solid: var(--app-ok-solid);
+
+  --color-err-bg: var(--app-err-bg);
+  --color-err-border: var(--app-err-border);
+  --color-err-text: var(--app-err-text);
+  --color-err-solid: var(--app-err-solid);
+
+  --color-star-bg: var(--app-star-bg);
+  --color-star-border: var(--app-star-border);
+  --color-star-text: var(--app-star-text);
+}
+
+:root {
+  --app-canvas: #F8FAFC;
+  --app-surface: #FFFFFF;
+  --app-subtle: #F1F5F9;
+  --app-elevated: #F8FAFC;
+  --app-line: #E2E8F0;
+  --app-line-soft: #F1F5F9;
+  --app-ink: #0F172A;
+  --app-ink-2: #334155;
+  --app-ink-3: #64748B;
+  --app-brand: #0F766E;
+  --app-brand-hover: #115E59;
+  --app-brand-soft: #F0FDFA;
+  --app-brand-text: #115E59;
+  --app-brand-border: #5EEAD4;
+
+  --app-ok-bg: #ECFDF5;
+  --app-ok-border: #6EE7B7;
+  --app-ok-text: #047857;
+  --app-ok-solid: #047857;
+
+  --app-err-bg: #FFF1F2;
+  --app-err-border: #FDA4AF;
+  --app-err-text: #BE123C;
+  --app-err-solid: #E11D48;
+
+  --app-star-bg: #FFFBEB;
+  --app-star-border: #FCD34D;
+  --app-star-text: #B45309;
+
+  /* Combo Frameless Fire VFX — Academic 暖金琥珀焰 */
+  --flame-core: #FFFDF2;
+  --flame-mid: #F59E0B;
+  --flame-tail: #EA580C;
+  --flame-glow: rgba(245, 158, 11, 0.72);
+  --flame-glow-deep: rgba(234, 88, 12, 0.56);
+  --flame-spark: #FDE047;
+  --flame-label: #B45309;
+  --flame-stroke: rgba(120, 53, 15, 0.42);
+  --flame-blend: multiply;
+  color-scheme: light;
+}
+
+[data-theme="sakura"] {
+  --app-canvas: #FFF7FA;
+  --app-surface: #FFFFFF;
+  --app-subtle: #FCEBF2;
+  --app-elevated: #FFF9FC;
+  --app-line: #F4CCE0;
+  --app-line-soft: #FCE7F3;
+  --app-ink: #2D1826;
+  --app-ink-2: #59354D;
+  --app-ink-3: #875B78;
+  --app-brand: #DB2777;
+  --app-brand-hover: #BE185D;
+  --app-brand-soft: #FDF2F8;
+  --app-brand-text: #BE185D;
+  --app-brand-border: #F472B6;
+
+  --app-ok-bg: #ECFDF5;
+  --app-ok-border: #6EE7B7;
+  --app-ok-text: #047857;
+  --app-ok-solid: #059669;
+
+  --app-err-bg: #FFF1F2;
+  --app-err-border: #FDA4AF;
+  --app-err-text: #BE123C;
+  --app-err-solid: #E11D48;
+
+  --app-star-bg: #FFFBEB;
+  --app-star-border: #FCD34D;
+  --app-star-text: #B45309;
+
+  /* Combo Frameless Fire VFX — Sakura 樱粉琉璃焰 */
+  --flame-core: #FFF5FA;
+  --flame-mid: #F43F8E;
+  --flame-tail: #FB7185;
+  --flame-glow: rgba(244, 63, 142, 0.68);
+  --flame-glow-deep: rgba(251, 113, 133, 0.52);
+  --flame-spark: #FDA4AF;
+  --flame-label: #BE185D;
+  --flame-stroke: rgba(131, 24, 67, 0.36);
+  --flame-blend: multiply;
+  color-scheme: light;
+}
+
+[data-theme="kuromi"] {
+  --app-canvas: #14101F;
+  --app-surface: #1E182E;
+  --app-subtle: #2A2140;
+  --app-elevated: #251E38;
+  --app-line: #3C3059;
+  --app-line-soft: #2D2445;
+  --app-ink: #F5F1FF;
+  --app-ink-2: #D8CEF0;
+  --app-ink-3: #A597C4;
+  --app-brand: #9333EA;
+  --app-brand-hover: #7E22CE;
+  --app-brand-soft: #311F4D;
+  --app-brand-text: #F472B6;
+  --app-brand-border: #C084FC;
+
+  --app-ok-bg: #0F2E26;
+  --app-ok-border: #34D399;
+  --app-ok-text: #6EE7B7;
+  --app-ok-solid: #059669;
+
+  --app-err-bg: #361525;
+  --app-err-border: #FB7185;
+  --app-err-text: #FDA4AF;
+  --app-err-solid: #E11D48;
+
+  --app-star-bg: #332511;
+  --app-star-border: #FBBF24;
+  --app-star-text: #FCD34D;
+
+  /* Combo Frameless Fire VFX — Kuromi 霓虹紫魅焰 */
+  --flame-core: #FAF5FF;
+  --flame-mid: #C084FC;
+  --flame-tail: #EC4899;
+  --flame-glow: rgba(192, 132, 252, 0.84);
+  --flame-glow-deep: rgba(236, 72, 153, 0.7);
+  --flame-spark: #F5D0FE;
+  --flame-label: #F472B6;
+  --flame-stroke: rgba(24, 16, 40, 0.72);
+  --flame-blend: screen;
+  color-scheme: dark;
+}
+
+[data-theme="midnight"] {
+  --app-canvas: #090B10;
+  --app-surface: #11141C;
+  --app-subtle: #181D29;
+  --app-elevated: #141822;
+  --app-line: #232A3B;
+  --app-line-soft: #1B2130;
+  --app-ink: #EEF2FA;
+  --app-ink-2: #B9C4D8;
+  --app-ink-3: #7E8BA3;
+  --app-brand: #0284C7;
+  --app-brand-hover: #0369A1;
+  --app-brand-soft: #0D1E31;
+  --app-brand-text: #7DD3FC;
+  --app-brand-border: #38BDF8;
+
+  --app-ok-bg: #0B2520;
+  --app-ok-border: #2DD4BF;
+  --app-ok-text: #5EEAD4;
+  --app-ok-solid: #0D9488;
+
+  --app-err-bg: #2A1219;
+  --app-err-border: #FB7185;
+  --app-err-text: #FDA4AF;
+  --app-err-solid: #E11D48;
+
+  --app-star-bg: #241D0F;
+  --app-star-border: #F59E0B;
+  --app-star-text: #FCD34D;
+
+  /* Combo Frameless Fire VFX — Midnight 苍蓝冷焰 */
+  --flame-core: #F0F9FF;
+  --flame-mid: #38BDF8;
+  --flame-tail: #0284C7;
+  --flame-glow: rgba(56, 189, 248, 0.85);
+  --flame-glow-deep: rgba(2, 132, 199, 0.72);
+  --flame-spark: #BAE6FD;
+  --flame-label: #7DD3FC;
+  --flame-stroke: rgba(9, 14, 26, 0.75);
+  --flame-blend: screen;
+  color-scheme: dark;
+}
+
+[data-theme="butter"] {
+  --app-canvas: #FFFDF0;
+  --app-surface: #FFFFFF;
+  --app-subtle: #FEF5C8;
+  --app-elevated: #FFFBEB;
+  --app-line: #F0DA82;
+  --app-line-soft: #F9ECC0;
+  --app-ink: #291E0E;
+  --app-ink-2: #4E3C1E;
+  --app-ink-3: #7A633C;
+  --app-brand: #D97706;
+  --app-brand-hover: #B45309;
+  --app-brand-soft: #FEF3C7;
+  --app-brand-text: #92400E;
+  --app-brand-border: #F59E0B;
+
+  --app-ok-bg: #ECFDF5;
+  --app-ok-border: #34D399;
+  --app-ok-text: #047857;
+  --app-ok-solid: #059669;
+
+  --app-err-bg: #FFF1F2;
+  --app-err-border: #FB7185;
+  --app-err-text: #BE123C;
+  --app-err-solid: #E11D48;
+
+  --app-star-bg: #FEF9C3;
+  --app-star-border: #EAB308;
+  --app-star-text: #854D0E;
+
+  /* Combo Frameless Fire VFX — Butter 烈日芝士金焰 */
+  --flame-core: #FFFDF0;
+  --flame-mid: #FACC15;
+  --flame-tail: #EA580C;
+  --flame-glow: rgba(250, 204, 21, 0.82);
+  --flame-glow-deep: rgba(234, 88, 12, 0.6);
+  --flame-spark: #FEF08A;
+  --flame-label: #C2410C;
+  --flame-stroke: rgba(120, 53, 15, 0.45);
+  --flame-blend: multiply;
+  color-scheme: light;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    background-color: var(--app-canvas);
+    color: var(--app-ink);
+  }
+
+  body {
+    background-color: var(--app-canvas);
+    color: var(--app-ink);
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button, [role="button"] {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  [data-theme="kuromi"] body,
+  [data-theme="midnight"] body {
+    letter-spacing: 0.01em;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.math-expr {
+  font-family: "Times New Roman", "Cambria Math", Georgia, serif;
+  font-style: italic;
+}
+
+/* Horizontal chip rail with hidden scrollbar */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Ultra-thin themed scrollbar for Live AI Commentary speech bubble */
+.live-bubble-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--app-brand-border) transparent;
+}
+.live-bubble-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+.live-bubble-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.live-bubble-scroll::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--app-brand-border) 78%, transparent);
+  border-radius: 9999px;
+}
+.live-bubble-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--app-brand);
+}
+
+/* Fever 5+ streak subtle flowing glow (theme-adaptive) */
+@keyframes fever-shimmer {
+  0%, 100% {
+    box-shadow: 0 0 0 1px var(--app-brand-border), 0 4px 16px -4px color-mix(in srgb, var(--app-brand) 28%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 2px var(--app-brand), 0 6px 22px -4px color-mix(in srgb, var(--app-brand) 42%, transparent);
+  }
+}
+
+.fever-card-glow {
+  animation: fever-shimmer 2.6s ease-in-out infinite;
+}
+
+/* Lv.3+ unlocked companion avatar soft luminous halo */
+.lv3-avatar-halo {
+  box-shadow: 0 0 0 2px var(--app-surface), 0 0 0 4px var(--app-brand-border), 0 0 14px color-mix(in srgb, var(--app-brand) 45%, transparent);
+}
+
+/* Lv.5 Exclusive Golden Dynamic Shimmer Title Frame */
+@keyframes gold-title-flow {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+.gold-title-frame {
+  position: relative;
+  background: linear-gradient(120deg, #D97706, #FDE047, #F59E0B, #FEF08A, #B45309);
+  background-size: 240% 240%;
+  animation: gold-title-flow 3.2s ease infinite;
+  padding: 1.5px;
+  border-radius: 9999px;
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.35);
+}
+
+.gold-title-inner {
+  background: color-mix(in srgb, var(--app-surface) 90%, #F59E0B 10%);
+  color: var(--app-star-text);
+  border-radius: 9999px;
+}
+
+/* ============================================================================
+   1. Frameless Fire VFX Combo System (Slide-In -> Hold -> Smooth Retract-Out)
+   ============================================================================ */
+@keyframes combo-slide-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(115%, 10px, 0) scale(0.76);
+  }
+  62% {
+    opacity: 1;
+    transform: translate3d(-6px, -3px, 0) scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes combo-retract-out {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  30% {
+    opacity: 0.92;
+    transform: translate3d(-4px, 0, 0) scale(0.98);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(120%, 10px, 0) scale(0.8);
+  }
+}
+
+@keyframes combo-num-bounce {
+  0% {
+    transform: scale(0.82) skewX(-6deg);
+  }
+  38% {
+    transform: scale(1.24) skewX(-9deg);
+  }
+  70% {
+    transform: scale(0.96) skewX(-5deg);
+  }
+  100% {
+    transform: scale(1) skewX(-6deg);
+  }
+}
+
+@keyframes flame-cloud-sway-a {
+  0%, 100% {
+    transform: translate3d(-4px, 2px, 0) scale(1, 0.96) rotate(-4deg);
+    opacity: 0.72;
+  }
+  35% {
+    transform: translate3d(4px, -9px, 0) scale(1.12, 1.18) rotate(5deg);
+    opacity: 0.94;
+  }
+  70% {
+    transform: translate3d(-3px, -5px, 0) scale(0.96, 1.1) rotate(-3deg);
+    opacity: 0.82;
+  }
+}
+
+@keyframes flame-cloud-sway-b {
+  0%, 100% {
+    transform: translate3d(3px, 0px, 0) scale(0.95, 1.04) rotate(5deg);
+    opacity: 0.62;
+  }
+  45% {
+    transform: translate3d(-5px, -13px, 0) scale(1.18, 1.26) rotate(-6deg);
+    opacity: 0.96;
+  }
+  80% {
+    transform: translate3d(2px, -7px, 0) scale(1.04, 1.12) rotate(3deg);
+    opacity: 0.74;
+  }
+}
+
+@keyframes ember-rise-s {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.45);
+  }
+  18% {
+    opacity: 1;
+    transform: translate3d(var(--ember-x1, -6px), -10px, 0) scale(1.1);
+  }
+  58% {
+    opacity: 0.85;
+    transform: translate3d(var(--ember-x2, 7px), -34px, 0) scale(0.85);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--ember-x3, -4px), -64px, 0) scale(0.2);
+  }
+}
+
+@keyframes fever-beam-sweep {
+  0% {
+    transform: translateX(-140%) skewX(-24deg);
+  }
+  55%, 100% {
+    transform: translateX(240%) skewX(-24deg);
+  }
+}
+
+.combo-stage-enter {
+  animation: combo-slide-in 340ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.combo-stage-retract {
+  animation: combo-retract-out 360ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.flame-combo-num {
+  display: inline-block;
+  font-style: italic;
+  font-weight: 900;
+  letter-spacing: -0.04em;
+  line-height: 0.92;
+  background-image: linear-gradient(
+    180deg,
+    var(--flame-core) 8%,
+    var(--flame-mid) 52%,
+    var(--flame-tail) 96%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-stroke: 1px var(--flame-stroke);
+  filter: drop-shadow(0 0 8px var(--flame-glow))
+    drop-shadow(0 2px 14px var(--flame-glow-deep));
+  animation: combo-num-bounce 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.flame-combo-num-fever {
+  filter: drop-shadow(0 0 12px var(--flame-glow))
+    drop-shadow(0 0 24px var(--flame-glow-deep))
+    drop-shadow(0 2px 4px rgba(0, 0, 0, 0.38));
+}
+
+.flame-aura-cloud-a {
+  background: radial-gradient(
+    ellipse 58% 72% at 50% 62%,
+    var(--flame-core) 0%,
+    var(--flame-mid) 36%,
+    var(--flame-tail) 68%,
+    transparent 100%
+  );
+  filter: blur(12px);
+  mix-blend-mode: var(--flame-blend);
+  animation: flame-cloud-sway-a 1.45s ease-in-out infinite;
+}
+
+.flame-aura-cloud-b {
+  background: radial-gradient(
+    ellipse 64% 80% at 48% 54%,
+    var(--flame-mid) 0%,
+    var(--flame-tail) 54%,
+    transparent 96%
+  );
+  filter: blur(16px);
+  mix-blend-mode: var(--flame-blend);
+  animation: flame-cloud-sway-b 1.15s ease-in-out infinite;
+}
+
+.flame-aura-fever-a {
+  animation-duration: 0.95s;
+}
+
+.flame-aura-fever-b {
+  animation-duration: 0.78s;
+}
+
+.flame-ember-dot {
+  position: absolute;
+  border-radius: 9999px;
+  background: radial-gradient(circle, #ffffff 15%, var(--flame-spark) 55%, var(--flame-tail) 100%);
+  box-shadow: 0 0 8px var(--flame-glow), 0 0 3px #ffffff;
+  animation: ember-rise-s 1.35s ease-out infinite;
+}
+
+.fever-badge-shimmer {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(110deg, var(--flame-tail), var(--flame-mid), var(--flame-tail));
+  box-shadow: 0 0 16px -2px var(--flame-glow), 0 2px 10px -2px var(--flame-glow-deep);
+}
+
+.fever-badge-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: -4px 0;
+  width: 42%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.72),
+    transparent
+  );
+  animation: fever-beam-sweep 1.85s ease-in-out infinite;
+}
+
+/* ============================================================================
+   2. Full-Screen Bond Level-Up Celebration Modal VFX
+   ============================================================================ */
+@keyframes levelup-rays-spin {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+@keyframes gold-dust-fall {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -10vh, 0) rotate(0deg) scale(0.6);
+  }
+  15% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--dust-drift, 28px), 105vh, 0) rotate(320deg) scale(0.95);
+  }
+}
+
+@keyframes levelup-card-flip {
+  0% {
+    opacity: 0;
+    transform: perspective(1100px) rotateY(-64deg) scale(0.72) translateY(24px);
+  }
+  58% {
+    opacity: 1;
+    transform: perspective(1100px) rotateY(8deg) scale(1.03) translateY(-4px);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1100px) rotateY(0deg) scale(1) translateY(0);
+  }
+}
+
+.levelup-god-rays {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: min(145vmax, 1320px);
+  height: min(145vmax, 1320px);
+  background: repeating-conic-gradient(
+    from 0deg,
+    rgba(253, 224, 71, 0.17) 0deg 10deg,
+    transparent 10deg 24deg
+  );
+  mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.92) 8%, transparent 66%);
+  -webkit-mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.92) 8%, transparent 66%);
+  animation: levelup-rays-spin 22s linear infinite;
+}
+
+.levelup-stardust {
+  position: absolute;
+  top: -12px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, #FFFBEB 20%, #FDE047 65%, #F59E0B 100%);
+  box-shadow: 0 0 10px rgba(253, 224, 71, 0.9);
+  animation: gold-dust-fall 3.8s linear infinite;
+}
+
+.levelup-card-3d {
+  animation: levelup-card-flip 680ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  box-shadow: 0 0 0 1.5px rgba(253, 224, 71, 0.68),
+    0 0 42px -6px rgba(245, 158, 11, 0.55),
+    0 24px 60px -12px rgba(0, 0, 0, 0.62);
+}
+
+/* ============================================================================
+   3. Full Gameplay Interactive Micro-Animations (Practice & 3 Mini-Games)
+   ============================================================================ */
+@keyframes question-card-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.question-card-enter {
+  animation: question-card-enter 260ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes practice-page-enter-kf {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.practice-page-enter {
+  animation: practice-page-enter-kf 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes practice-card-slide-in-kf {
+  0% {
+    opacity: 0;
+    transform: translate3d(
+        var(--card-enter-x, 0px),
+        var(--card-enter-y, 12px),
+        0
+      )
+      scale(var(--card-enter-scale, 0.99));
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.practice-card-slide-in {
+  animation: practice-card-slide-in-kf
+    var(--card-enter-duration, 120ms)
+    cubic-bezier(0.16, 1, 0.3, 1)
+    both;
+  will-change: transform, opacity;
+}
+
+@keyframes practice-content-fade-in-kf {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.practice-content-fade-in {
+  animation: practice-content-fade-in-kf 80ms ease-out both;
+}
+
+@keyframes practice-deck-enter-kf {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.practice-deck-enter {
+  animation: practice-deck-enter-kf 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes practice-explanation-enter-kf {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.practice-explanation-enter {
+  animation: practice-explanation-enter-kf 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes practice-panel-reveal-kf {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.practice-panel-reveal {
+  animation: practice-panel-reveal-kf 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes pomodoro-dock-enter-kf {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.pomodoro-dock-enter {
+  animation: pomodoro-dock-enter-kf 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes option-correct-sweep-kf {
+  0% {
+    transform: translateX(-110%) skewX(-20deg);
+    opacity: 0.85;
+  }
+  100% {
+    transform: translateX(220%) skewX(-20deg);
+    opacity: 0;
+  }
+}
+
+.option-correct-sweep {
+  position: relative;
+  overflow: hidden;
+}
+
+.option-correct-sweep::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--app-ok-solid) 32%, white 48%),
+    transparent
+  );
+  animation: option-correct-sweep-kf 620ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes option-wrong-shake-kf {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  18% {
+    transform: translateX(-7px);
+  }
+  36% {
+    transform: translateX(6px);
+  }
+  54% {
+    transform: translateX(-4px);
+  }
+  74% {
+    transform: translateX(3px);
+  }
+}
+
+.option-wrong-shake {
+  animation: option-wrong-shake-kf 380ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+/* Roguelike Tower animations */
+@keyframes floor-roll-up-kf {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.86);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.floor-roll-up {
+  animation: floor-roll-up-kf 360ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes fate-card-fan-kf {
+  0% {
+    opacity: 0;
+    transform: perspective(900px) rotateY(-46deg) translateY(18px) scale(0.9);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(900px) rotateY(0deg) translateY(0) scale(1);
+  }
+}
+
+.fate-card-fan {
+  opacity: 0;
+  animation: fate-card-fan-kf 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes fate-card-absorb-kf {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 var(--app-brand);
+  }
+  50% {
+    transform: scale(1.05);
+    box-shadow: 0 0 28px 6px color-mix(in srgb, var(--app-brand) 62%, transparent);
+  }
+  100% {
+    transform: scale(0.92);
+    opacity: 0.25;
+  }
+}
+
+.fate-card-absorb {
+  animation: fate-card-absorb-kf 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes heart-shatter-kf {
+  0% {
+    transform: scale(1.3) rotate(0deg);
+    filter: brightness(1.4);
+  }
+  30% {
+    transform: scale(0.82) rotate(-18deg) translateY(-2px);
+  }
+  60% {
+    transform: scale(1.1) rotate(14deg) translateY(2px);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+.heart-shatter {
+  animation: heart-shatter-kf 480ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes skill-aura-flash-kf {
+  0% {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  28% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.03);
+  }
+}
+
+.skill-aura-shield {
+  box-shadow: inset 0 0 0 2.5px var(--app-ok-solid),
+    inset 0 0 32px color-mix(in srgb, var(--app-ok-solid) 32%, transparent);
+  animation: skill-aura-flash-kf 680ms ease-out forwards;
+}
+
+.skill-aura-eliminate {
+  box-shadow: inset 0 0 0 2.5px var(--app-brand),
+    inset 0 0 32px color-mix(in srgb, var(--app-brand) 34%, transparent);
+  animation: skill-aura-flash-kf 620ms ease-out forwards;
+}
+
+/* Reviewer Defense ACCEPTED Stamp & Critique Shake */
+@keyframes stamp-accepted-slam-kf {
+  0% {
+    opacity: 0;
+    transform: scale(2.4) rotate(-22deg);
+  }
+  42% {
+    opacity: 1;
+    transform: scale(0.92) rotate(-11deg);
+  }
+  58% {
+    transform: scale(1.04) rotate(-12deg);
+  }
+  82% {
+    opacity: 1;
+    transform: scale(1) rotate(-12deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.06) rotate(-12deg);
+  }
+}
+
+.stamp-accepted-slam {
+  animation: stamp-accepted-slam-kf 1550ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.reviewer-critique-shake {
+  animation: option-wrong-shake-kf 440ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+/* Heartbeat Ranked <10s Screen Edge Red Vignette & Floating Time Delta */
+@keyframes heartbeat-urgent {
+  0%, 100% {
+    transform: scale(1);
+  }
+  25% {
+    transform: scale(1.04);
+  }
+  50% {
+    transform: scale(0.99);
+  }
+  75% {
+    transform: scale(1.03);
+  }
+}
+
+.heartbeat-pulse {
+  animation: heartbeat-urgent 0.9s ease-in-out infinite;
+}
+
+@keyframes heartbeat-vignette-kf {
+  0%, 100% {
+    box-shadow: inset 0 0 42px 8px rgba(225, 29, 72, 0.18);
+  }
+  45% {
+    box-shadow: inset 0 0 88px 20px rgba(225, 29, 72, 0.44);
+  }
+}
+
+.heartbeat-edge-vignette {
+  animation: heartbeat-vignette-kf 0.85s ease-in-out infinite;
+}
+
+@keyframes time-delta-float-kf {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.75);
+  }
+  20% {
+    opacity: 1;
+    transform: translate3d(0, -4px, 0) scale(1.12);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -30px, 0) scale(0.94);
+  }
+}
+
+.time-delta-float {
+  animation: time-delta-float-kf 920ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* ============================================================================
+   4. Floating Companion Mascot Pure CSS Physics & Multi-Persona Animations
+   ============================================================================ */
+@keyframes mascot-idle-breathe {
+  0%, 100% {
+    transform: translateY(0) scale(1, 1) rotate(0deg);
+  }
+  38% {
+    transform: translateY(-2.5px) scale(1.02, 0.985) rotate(-1.6deg);
+  }
+  52% {
+    transform: translateY(-2px) scale(0.99, 1.02) rotate(1.4deg);
+  }
+  74% {
+    transform: translateY(-1px) scale(1.015, 0.99) rotate(-0.8deg);
+  }
+}
+
+@keyframes mascot-drop-bounce {
+  0% {
+    transform: scale(1.1, 0.88);
+  }
+  35% {
+    transform: scale(0.92, 1.1) translateY(-4px);
+  }
+  65% {
+    transform: scale(1.04, 0.96) translateY(0);
+  }
+  100% {
+    transform: scale(1, 1) translateY(0);
+  }
+}
+
+@keyframes mascot-cheer-jump {
+  0% {
+    transform: translateY(0) scale(1, 1) rotate(0deg);
+  }
+  18% {
+    transform: translateY(3px) scale(1.12, 0.86) rotate(-4deg);
+  }
+  38% {
+    transform: translateY(-14px) scale(0.92, 1.12) rotate(6deg);
+  }
+  56% {
+    transform: translateY(1px) scale(1.08, 0.92) rotate(-3deg);
+  }
+  74% {
+    transform: translateY(-8px) scale(0.96, 1.06) rotate(4deg);
+  }
+  100% {
+    transform: translateY(0) scale(1, 1) rotate(0deg);
+  }
+}
+
+/* Persona 1 (laugh): Milk Frog vigorous belly-laughing rock & squish */
+@keyframes mascot-laugh-rock {
+  0% {
+    transform: rotate(0deg) scale(1, 1) translateY(0);
+  }
+  14% {
+    transform: rotate(-16deg) scale(1.1, 0.9) translateY(2px);
+  }
+  28% {
+    transform: rotate(15deg) scale(0.94, 1.08) translateY(-3px);
+  }
+  42% {
+    transform: rotate(-15deg) scale(1.12, 0.88) translateY(2px);
+  }
+  56% {
+    transform: rotate(14deg) scale(0.95, 1.07) translateY(-3px);
+  }
+  70% {
+    transform: rotate(-11deg) scale(1.08, 0.92) translateY(1px);
+  }
+  84% {
+    transform: rotate(8deg) scale(0.98, 1.03) translateY(-1px);
+  }
+  100% {
+    transform: rotate(0deg) scale(1, 1) translateY(0);
+  }
+}
+
+/* Persona 2 (comfort): Hanari gentle warm reassuring sway & pat bob */
+@keyframes mascot-comfort-pat {
+  0%, 100% {
+    transform: rotate(0deg) translateY(0);
+  }
+  22% {
+    transform: rotate(-7deg) translateY(2px);
+  }
+  48% {
+    transform: rotate(6deg) translateY(-2px);
+  }
+  74% {
+    transform: rotate(-4deg) translateY(1px);
+  }
+}
+
+/* Persona 3 (tsundere): Lilu cute huffy puff-up & sharp pout turn */
+@keyframes mascot-tsundere-huff {
+  0% {
+    transform: scale(1, 1) translateX(0) rotate(0deg);
+  }
+  20% {
+    transform: scale(1.1, 0.92) translateY(2px) rotate(-6deg);
+  }
+  42% {
+    transform: scale(0.96, 1.06) translateX(4px) rotate(9deg);
+  }
+  65% {
+    transform: scale(1.05, 0.96) translateX(-3px) rotate(-5deg);
+  }
+  100% {
+    transform: scale(1, 1) translateX(0) rotate(0deg);
+  }
+}
+
+/* Persona 4 (strict): Mentor / Rinya crisp composed stern head-shake */
+@keyframes mascot-strict-frown {
+  0%, 100% {
+    transform: translateX(0) rotate(0deg);
+  }
+  18% {
+    transform: translateX(-4px) rotate(-3deg);
+  }
+  40% {
+    transform: translateX(4px) rotate(3deg);
+  }
+  62% {
+    transform: translateX(-2.5px) rotate(-1.5deg);
+  }
+  82% {
+    transform: translateX(1.5px) rotate(1deg);
+  }
+}
+
+@keyframes mascot-sparkle-burst {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.35);
+  }
+  30% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -95%) scale(1.35);
+  }
+}
+
+.mascot-idle-breathe {
+  animation: mascot-idle-breathe 3.8s ease-in-out infinite;
+}
+
+.mascot-drop-bounce {
+  animation: mascot-drop-bounce 460ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mascot-cheer-jump {
+  animation: mascot-cheer-jump 850ms cubic-bezier(0.22, 1, 0.36, 1) 2;
+}
+
+.mascot-laugh-rock {
+  animation: mascot-laugh-rock 680ms ease-in-out 3;
+}
+
+.mascot-comfort-pat {
+  animation: mascot-comfort-pat 900ms ease-in-out 2;
+}
+
+.mascot-tsundere-huff {
+  animation: mascot-tsundere-huff 720ms cubic-bezier(0.22, 1, 0.36, 1) 2;
+}
+
+.mascot-strict-frown {
+  animation: mascot-strict-frown 680ms ease-in-out 2;
+}
+
+.mascot-sparkle-pop {
+  animation: mascot-sparkle-burst 1150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.mascot-3d-pedestal {
+  background: radial-gradient(
+    ellipse at center,
+    color-mix(in srgb, var(--app-brand) 44%, transparent) 0%,
+    color-mix(in srgb, var(--app-ink) 18%, transparent) 55%,
+    transparent 75%
+  );
+}
+
+/* Playful rounded card polish specifically for Butter theme */
+[data-theme="butter"] .rounded-xl {
+  border-radius: 1rem;
+}
+
+/* ============================================================================
+   5. Layered 2D Paper Doll Per-Part Animations (AnimatedPaperDoll2D)
+   ============================================================================ */
+@keyframes pd-breathe-kf {
+  0%, 100% {
+    transform: translateY(0) scaleY(1);
+  }
+  50% {
+    transform: translateY(-2.2px) scaleY(1.018);
+  }
+}
+
+@keyframes pd-head-bob-kf {
+  0%, 100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  35% {
+    transform: translateY(-1.6px) rotate(-1.5deg);
+  }
+  70% {
+    transform: translateY(-0.8px) rotate(1.4deg);
+  }
+}
+
+@keyframes pd-hair-sway-kf {
+  0%, 100% {
+    transform: rotate(0deg) skewX(0deg);
+  }
+  50% {
+    transform: rotate(2.6deg) skewX(-1.5deg);
+  }
+}
+
+@keyframes pd-ear-left-kf {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  45% {
+    transform: rotate(-7deg);
+  }
+  75% {
+    transform: rotate(3deg);
+  }
+}
+
+@keyframes pd-ear-right-kf {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  45% {
+    transform: rotate(7deg);
+  }
+  75% {
+    transform: rotate(-3deg);
+  }
+}
+
+@keyframes pd-ear-angry-l-kf {
+  0%, 100% {
+    transform: rotate(-28deg);
+  }
+  25% {
+    transform: rotate(-35deg);
+  }
+  55% {
+    transform: rotate(-23deg);
+  }
+  80% {
+    transform: rotate(-33deg);
+  }
+}
+
+@keyframes pd-ear-angry-r-kf {
+  0%, 100% {
+    transform: rotate(28deg);
+  }
+  25% {
+    transform: rotate(35deg);
+  }
+  55% {
+    transform: rotate(23deg);
+  }
+  80% {
+    transform: rotate(33deg);
+  }
+}
+
+@keyframes pd-arm-idle-l-kf {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(3.2deg);
+  }
+}
+
+@keyframes pd-arm-idle-r-kf {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(-3.2deg);
+  }
+}
+
+@keyframes pd-arm-cheer-l-kf {
+  0%, 100% {
+    transform: rotate(-122deg);
+  }
+  35% {
+    transform: rotate(-142deg);
+  }
+  70% {
+    transform: rotate(-112deg);
+  }
+}
+
+@keyframes pd-arm-cheer-r-kf {
+  0%, 100% {
+    transform: rotate(122deg);
+  }
+  35% {
+    transform: rotate(142deg);
+  }
+  70% {
+    transform: rotate(112deg);
+  }
+}
+
+@keyframes pd-arm-comfort-r-kf {
+  0%, 100% {
+    transform: rotate(42deg);
+  }
+  50% {
+    transform: rotate(68deg);
+  }
+}
+
+@keyframes pd-cheer-body-kf {
+  0%, 100% {
+    transform: translateY(0) scale(1, 1);
+  }
+  25% {
+    transform: translateY(3px) scale(1.05, 0.94);
+  }
+  50% {
+    transform: translateY(-9px) scale(0.96, 1.06);
+  }
+  75% {
+    transform: translateY(1px) scale(1.03, 0.97);
+  }
+}
+
+@keyframes pd-laugh-rock-kf {
+  0%, 100% {
+    transform: rotate(0deg) translateY(0) scale(1, 1);
+  }
+  20% {
+    transform: rotate(-10deg) translateY(2px) scale(1.06, 0.94);
+  }
+  40% {
+    transform: rotate(10deg) translateY(-3px) scale(0.96, 1.05);
+  }
+  60% {
+    transform: rotate(-9deg) translateY(2px) scale(1.05, 0.94);
+  }
+  80% {
+    transform: rotate(8deg) translateY(-2px) scale(0.97, 1.04);
+  }
+}
+
+@keyframes pd-laugh-hand-l-kf {
+  0%, 100% {
+    transform: translate(12px, -4px) rotate(-18deg);
+  }
+  50% {
+    transform: translate(15px, -11px) rotate(-32deg);
+  }
+}
+
+@keyframes pd-laugh-hand-r-kf {
+  0%, 100% {
+    transform: translate(-12px, -4px) rotate(18deg);
+  }
+  50% {
+    transform: translate(-15px, -11px) rotate(32deg);
+  }
+}
+
+@keyframes pd-strict-shake-kf {
+  0%, 100% {
+    transform: translateX(0) rotate(0deg);
+  }
+  20% {
+    transform: translateX(-3px) rotate(-4deg);
+  }
+  45% {
+    transform: translateX(3px) rotate(4deg);
+  }
+  70% {
+    transform: translateX(-2px) rotate(-2.5deg);
+  }
+}
+
+@keyframes pd-comfort-tilt-kf {
+  0%, 100% {
+    transform: rotate(-5deg) translateY(0);
+  }
+  50% {
+    transform: rotate(6deg) translateY(-2px);
+  }
+}
+
+@keyframes pd-tsundere-puff-kf {
+  0%, 100% {
+    transform: rotate(0deg) scale(1);
+  }
+  25% {
+    transform: rotate(-5deg) scale(1.04, 0.97);
+  }
+  55% {
+    transform: rotate(6deg) scale(0.98, 1.03);
+  }
+  80% {
+    transform: rotate(-3deg) scale(1.02, 0.99);
+  }
+}
+
+@keyframes pd-moon-float-kf {
+  0%, 100% {
+    transform: translateY(0) rotate(-6deg);
+  }
+  50% {
+    transform: translateY(-6px) rotate(5deg);
+  }
+}
+
+@keyframes pd-glasses-glare-kf {
+  0% {
+    transform: translateX(-26px);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.95;
+  }
+  70% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translateX(30px);
+    opacity: 0;
+  }
+}
+
+@keyframes pd-sweat-drop-kf {
+  0% {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.7);
+  }
+  25% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  85% {
+    opacity: 0.9;
+    transform: translateY(7px) scale(0.95);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(11px) scale(0.75);
+  }
+}
+
+@keyframes pd-anger-pop-kf {
+  0%, 100% {
+    transform: scale(0.88) rotate(-6deg);
+  }
+  45% {
+    transform: scale(1.16) rotate(6deg);
+  }
+}
+
+@keyframes pd-sparkle-float-kf {
+  0% {
+    opacity: 0;
+    transform: translateY(5px) scale(0.45) rotate(0deg);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1.08) rotate(18deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-18px) scale(0.55) rotate(42deg);
+  }
+}
+
+@keyframes pd-fever-orb-kf {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.4);
+  }
+  35% {
+    opacity: 0.95;
+    transform: translateY(-8px) scale(1.05);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-30px) scale(0.3);
+  }
+}
+
+@keyframes pd-legs-dangle-kf {
+  0%, 100% {
+    transform: rotate(-10deg);
+  }
+  50% {
+    transform: rotate(10deg);
+  }
+}
+
+@keyframes pd-drop-bounce-kf {
+  0% {
+    transform: scale(1.12, 0.86) translateY(3px);
+  }
+  36% {
+    transform: scale(0.92, 1.09) translateY(-5px);
+  }
+  68% {
+    transform: scale(1.04, 0.96) translateY(1px);
+  }
+  100% {
+    transform: scale(1, 1) translateY(0);
+  }
+}
+
+.pd-breathe {
+  animation: pd-breathe-kf 3.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 92%;
+}
+
+.pd-head-bob {
+  animation: pd-head-bob-kf 4.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 85%;
+}
+
+.pd-hair-sway {
+  animation: pd-hair-sway-kf 3.8s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 10%;
+}
+
+.pd-ear-left {
+  animation: pd-ear-left-kf 3.4s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 60% 94%;
+}
+
+.pd-ear-right {
+  animation: pd-ear-right-kf 3.4s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 40% 94%;
+}
+
+.pd-ear-angry-l {
+  animation: pd-ear-angry-l-kf 0.48s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 60% 94%;
+}
+
+.pd-ear-angry-r {
+  animation: pd-ear-angry-r-kf 0.48s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 40% 94%;
+}
+
+.pd-arm-idle-l {
+  animation: pd-arm-idle-l-kf 3.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 82% 14%;
+}
+
+.pd-arm-idle-r {
+  animation: pd-arm-idle-r-kf 3.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 18% 14%;
+}
+
+.pd-arm-cheer-l {
+  animation: pd-arm-cheer-l-kf 0.52s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 82% 14%;
+}
+
+.pd-arm-cheer-r {
+  animation: pd-arm-cheer-r-kf 0.52s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 18% 14%;
+}
+
+.pd-arm-comfort-r {
+  animation: pd-arm-comfort-r-kf 0.72s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 18% 14%;
+}
+
+.pd-cheer-body {
+  animation: pd-cheer-body-kf 0.72s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 96%;
+}
+
+.pd-laugh-rock {
+  animation: pd-laugh-rock-kf 0.56s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 90%;
+}
+
+.pd-laugh-hand-l {
+  animation: pd-laugh-hand-l-kf 0.36s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 70% 25%;
+}
+
+.pd-laugh-hand-r {
+  animation: pd-laugh-hand-r-kf 0.36s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 30% 25%;
+}
+
+.pd-strict-shake {
+  animation: pd-strict-shake-kf 0.65s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 85%;
+}
+
+.pd-comfort-tilt {
+  animation: pd-comfort-tilt-kf 0.95s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 85%;
+}
+
+.pd-tsundere-puff {
+  animation: pd-tsundere-puff-kf 0.58s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 88%;
+}
+
+.pd-moon-float {
+  animation: pd-moon-float-kf 3.1s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+
+.pd-glasses-glare {
+  animation: pd-glasses-glare-kf 1.05s ease-in-out infinite;
+}
+
+.pd-sweat-drop {
+  animation: pd-sweat-drop-kf 1.2s ease-in-out infinite;
+}
+
+.pd-anger-pop {
+  animation: pd-anger-pop-kf 0.55s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+
+.pd-sparkle-float {
+  animation: pd-sparkle-float-kf 1.15s ease-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+
+.pd-fever-orb {
+  animation: pd-fever-orb-kf 1.8s ease-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+
+.pd-legs-dangle {
+  animation: pd-legs-dangle-kf 0.42s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 10%;
+}
+
+.pd-drop-bounce {
+  animation: pd-drop-bounce-kf 440ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: 50% 92%;
+}
+
+@keyframes pd-pose-cushion-a-kf {
+  0% {
+    transform: scaleY(0.96);
+  }
+  52% {
+    transform: scaleY(1.02);
+  }
+  100% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes pd-pose-cushion-b-kf {
+  0% {
+    transform: scaleY(0.96);
+  }
+  52% {
+    transform: scaleY(1.02);
+  }
+  100% {
+    transform: scaleY(1);
+  }
+}
+
+.pd-pose-cushion-a {
+  animation: pd-pose-cushion-a-kf 210ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: 50% 100%;
+}
+
+.pd-pose-cushion-b {
+  animation: pd-pose-cushion-b-kf 210ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: 50% 100%;
+}
+
+/* Theme-adaptive subtle transparency checkerboard for AI Sprite Studio preview */
+.studio-checkerboard {
+  background-color: var(--app-elevated);
+  background-image:
+    linear-gradient(
+      45deg,
+      color-mix(in srgb, var(--app-ink) 6%, transparent) 25%,
+      transparent 25%
+    ),
+    linear-gradient(
+      -45deg,
+      color-mix(in srgb, var(--app-ink) 6%, transparent) 25%,
+      transparent 25%
+    ),
+    linear-gradient(
+      45deg,
+      transparent 75%,
+      color-mix(in srgb, var(--app-ink) 6%, transparent) 75%
+    ),
+    linear-gradient(
+      -45deg,
+      transparent 75%,
+      color-mix(in srgb, var(--app-ink) 6%, transparent) 75%
+    );
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+@keyframes model-preview-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Pure CSS rotating ring spinner for Live2D / 3D model preview loading */
+.model-preview-spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  border: 2.5px solid color-mix(in srgb, var(--app-brand) 22%, var(--app-line));
+  border-top-color: var(--app-brand);
+  animation: model-preview-spin 0.8s linear infinite;
+}
+
+.model-preview-spinner-sm {
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  border: 2px solid color-mix(in srgb, var(--app-brand) 24%, var(--app-line));
+  border-top-color: var(--app-brand);
+  animation: model-preview-spin 0.8s linear infinite;
+}
+
+/* ============================================================================
+   6. Live2D Anime Mood Symbol Overlay Keyframes (Compositor-only, smooth 4-stage)
+   ============================================================================ */
+@keyframes l2d-mood-pop-soft-kf {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.45);
+  }
+  12% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale(1.1);
+  }
+  20% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  48% {
+    opacity: 1;
+    transform: translate3d(0, -3px, 0) scale(1.06);
+  }
+  74% {
+    opacity: 1;
+    transform: translate3d(0, -1px, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -5px, 0) scale(0.86);
+  }
+}
+
+@keyframes l2d-mood-swap-early-kf {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0) scale(0.42) rotate(-8deg);
+  }
+  9% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale(1.14) rotate(3deg);
+  }
+  16% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+  }
+  30% {
+    opacity: 1;
+    transform: translate3d(0, -1px, 0) scale(1.02) rotate(0deg);
+  }
+  42%, 100% {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.72) rotate(4deg);
+  }
+}
+
+@keyframes l2d-mood-swap-late-kf {
+  0%, 24% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.45);
+  }
+  35% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale(1.12);
+  }
+  44% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  66% {
+    opacity: 1;
+    transform: translate3d(0, -3px, 0) scale(1.07);
+  }
+  84% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.85);
+  }
+}
+
+@keyframes l2d-mood-swap-late-tsun-kf {
+  0%, 40% {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0) scale(0.4);
+  }
+  52% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale(1.14);
+  }
+  62% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  84% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale(1.05);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -5px, 0) scale(0.84);
+  }
+}
+
+@keyframes l2d-mood-laugh-arc-kf {
+  0%, 10% {
+    opacity: 0;
+    transform: translate3d(-4px, 4px, 0) scale(0.5);
+  }
+  20% {
+    opacity: 1;
+    transform: translate3d(0, -1px, 0) scale(1.08);
+  }
+  42% {
+    opacity: 1;
+    transform: translate3d(2px, -3px, 0) scale(1.02);
+  }
+  64% {
+    opacity: 1;
+    transform: translate3d(0, -1px, 0) scale(1.08);
+  }
+  84% {
+    opacity: 1;
+    transform: translate3d(1px, -2px, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(3px, -4px, 0) scale(0.84);
+  }
+}
+
+@keyframes l2d-mood-tear-left-kf {
+  0%, 16% {
+    opacity: 0;
+    transform: translate3d(4px, 2px, 0) scale(0.45);
+  }
+  28% {
+    opacity: 1;
+    transform: translate3d(-1px, -1px, 0) scale(1.08);
+  }
+  56% {
+    opacity: 1;
+    transform: translate3d(-3px, 1px, 0) scale(1);
+  }
+  82% {
+    opacity: 0.92;
+    transform: translate3d(-4px, 3px, 0) scale(0.95);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-6px, 5px, 0) scale(0.75);
+  }
+}
+
+@keyframes l2d-mood-vein-pulse-kf {
+  0% {
+    opacity: 0;
+    transform: scale(0.42);
+  }
+  12% {
+    opacity: 1;
+    transform: scale(1.16);
+  }
+  22% {
+    opacity: 1;
+    transform: scale(0.96);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1.14);
+  }
+  56% {
+    opacity: 1;
+    transform: scale(0.98);
+  }
+  74% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  86% {
+    opacity: 0.92;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+
+@keyframes l2d-mood-steam-puff-kf {
+  0%, 12% {
+    opacity: 0;
+    transform: translate3d(5px, 6px, 0) scale(0.45);
+  }
+  26% {
+    opacity: 0.96;
+    transform: translate3d(0, 0, 0) scale(1.06);
+  }
+  72% {
+    opacity: 0.9;
+    transform: translate3d(-3px, -6px, 0) scale(1.04);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-5px, -11px, 0) scale(0.84);
+  }
+}
+
+@keyframes l2d-mood-sweat-slide-kf {
+  0%, 8% {
+    opacity: 0;
+    transform: translate3d(0, -5px, 0) scale(0.55);
+  }
+  20% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1.04);
+  }
+  82% {
+    opacity: 0.95;
+    transform: translate3d(0, 9px, 0) scale(0.98);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.82);
+  }
+}
+
+@keyframes l2d-mood-star-glint-kf {
+  0%, 8% {
+    opacity: 0;
+    transform: scale(0.35) rotate(-18deg);
+  }
+  22% {
+    opacity: 1;
+    transform: scale(1.12) rotate(0deg);
+  }
+  52% {
+    opacity: 1;
+    transform: scale(0.98) rotate(8deg);
+  }
+  78% {
+    opacity: 1;
+    transform: scale(1.06) rotate(12deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.75) rotate(20deg);
+  }
+}
+
+@keyframes l2d-mood-dots-calm-kf {
+  0%, 16% {
+    opacity: 0;
+    transform: translate3d(4px, 2px, 0) scale(0.7);
+  }
+  30% {
+    opacity: 0.95;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  82% {
+    opacity: 0.92;
+    transform: translate3d(0, -1px, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-2px, -3px, 0) scale(0.85);
+  }
+}
+
+@keyframes l2d-mood-blush-fade-kf {
+  0% {
+    opacity: 0;
+    transform: scale(0.75);
+  }
+  16% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  82% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.88);
+  }
+}
+
+.l2d-mood-pop-soft {
+  animation: l2d-mood-pop-soft-kf var(--l2d-dur, 2450ms) cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.l2d-mood-swap-early {
+  animation: l2d-mood-swap-early-kf var(--l2d-dur, 2450ms) cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.l2d-mood-swap-late {
+  animation: l2d-mood-swap-late-kf var(--l2d-dur, 2450ms) cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.l2d-mood-swap-late-tsun {
+  animation: l2d-mood-swap-late-tsun-kf var(--l2d-dur, 2450ms) cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.l2d-mood-laugh-arc {
+  animation: l2d-mood-laugh-arc-kf var(--l2d-dur, 2480ms) ease-in-out forwards;
+}
+
+.l2d-mood-tear-left {
+  animation: l2d-mood-tear-left-kf var(--l2d-dur, 2480ms) ease-in-out forwards;
+}
+
+.l2d-mood-vein-pulse {
+  animation: l2d-mood-vein-pulse-kf var(--l2d-dur, 2450ms) ease-in-out forwards;
+}
+
+.l2d-mood-steam-puff {
+  animation: l2d-mood-steam-puff-kf var(--l2d-dur, 2450ms) ease-out forwards;
+}
+
+.l2d-mood-sweat-slide {
+  animation: l2d-mood-sweat-slide-kf var(--l2d-dur, 2500ms) ease-in-out forwards;
+}
+
+.l2d-mood-star-glint {
+  animation: l2d-mood-star-glint-kf var(--l2d-dur, 2420ms) cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.l2d-mood-dots-calm {
+  animation: l2d-mood-dots-calm-kf var(--l2d-dur, 2500ms) ease-out forwards;
+}
+
+.l2d-mood-blush-fade {
+  animation: l2d-mood-blush-fade-kf var(--l2d-dur, 2480ms) ease-in-out forwards;
+}
+
+/* Left-edge lightweight affinity gain mini pill */
+@keyframes affinity-pill-in-kf {
+  0% {
+    opacity: 0;
+    transform: translate3d(-115%, 0, 0) scale(0.92);
+  }
+  70% {
+    opacity: 1;
+    transform: translate3d(3px, 0, 0) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes affinity-pill-out-kf {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-115%, 0, 0) scale(0.92);
+  }
+}
+
+.affinity-pill-enter {
+  animation: affinity-pill-in-kf 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.affinity-pill-leave {
+  animation: affinity-pill-out-kf 220ms ease-in forwards;
+}
+
+/* 2D Paper Doll contextual auto-wear prop smooth fade-in / fade-out */
+@keyframes pd-prop-auto-enter-kf {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.pd-prop-auto-enter {
+  animation: pd-prop-auto-enter-kf 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.pd-prop-auto-exit {
+  opacity: 0 !important;
+  transition: opacity 280ms ease-out !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
