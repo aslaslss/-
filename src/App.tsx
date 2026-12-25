@@ -1,5 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FolderKanban, RotateCcw, Sparkles } from 'lucide-react';
+import {
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { BookOpen, FolderKanban, RotateCcw, Sparkles } from 'lucide-react';
 import type {
   ActivePracticeContext,
   ActiveTab,
@@ -12,6 +19,7 @@ import type {
   FeynmanGrade,
   MascotProportion,
   MascotViewMode,
+  PracticeLayoutMode,
   Question,
   QuestionBank,
   UiTheme,
@@ -31,21 +39,33 @@ import {
   type WrongReactionStyle,
 } from './types/companion';
 import {
+  DEFAULT_WRONG_SORT_BY,
   EMPTY_STUDY_STATE,
   clearAllWrongBook,
   computeOverallStats,
   isActiveWrongProgress,
+  normalizeWrongArchiveTab,
+  normalizeWrongSortBy,
+  normalizeWrongTimeRange,
   recordAttempt,
   removeFromWrongBook,
   resetAnswerMarks,
   setWrongQuestionArchived,
   toggleBookmark,
+  type WrongBookSortKey,
+  type WrongTimeRange,
 } from './utils/quizLogic';
 import {
   BUILTIN_BANK_ID,
   BUILTIN_CLINICAL_BANK_ID,
+  DEFAULT_AUTO_NEXT_DELAY_MS,
+  DEFAULT_OPTION_FONT_SIZE,
+  DEFAULT_STEM_FONT_SIZE,
   DEFAULT_WRONG_CLEAR_THRESHOLD,
+  clampAutoNextDelayMs,
   clampMascotScale,
+  clampOptionFontSize,
+  clampStemFontSize,
   clampWrongClearThreshold,
   clearBankStudyState,
   createBuiltinBanks,
@@ -55,12 +75,14 @@ import {
   loadBankStore,
   loadBankStudyState,
   loadPreferences,
+  resolvePracticeLayoutMode,
   saveAiProviderConfig,
   saveBankStore,
   saveBankStudyState,
   savePreferences,
   type BankStoreState,
 } from './utils/storage';
+import { cloneBankQuestionNotes } from './utils/questionNotesStore';
 import {
   DEFAULT_CHARACTERS,
   FEVER_STREAK_THRESHOLD,
@@ -121,6 +143,40 @@ import { ExcelImportModal } from './components/ExcelImportModal';
 import { AiTargetedQuizModal } from './components/AiTargetedQuizModal';
 import { CharacterManagerModal } from './components/CharacterManagerModal';
 import { TimeCapsuleModal } from './components/TimeCapsuleModal';
+import {
+  AnnouncementAutoPopupModal,
+  AnnouncementBannerBar,
+  AnnouncementRepoHubModal,
+  type HubActiveTab,
+} from './components/AnnouncementRepoHubModal';
+import {
+  fetchPublicAnnouncements,
+  getUnreadAnnouncements,
+  loadDismissedAnnouncements,
+  markAnnouncementDismissed,
+  type AnnouncementItem,
+} from './utils/hubClient';
+import {
+  StudyChatRoomDrawer,
+  type PendingShareBankRequest,
+  type PendingShareBattleReportRequest,
+  type PendingShareNoteRequest,
+  type PendingShareQuestionRequest,
+} from './components/StudyChatRoomDrawer';
+import {
+  PUBLIC_LOBBY_ROOM_ID,
+  buildQuestionCardPayload,
+  connectSitePresenceStream,
+  getOrCreateChatClientId,
+  loadActiveRoom,
+  loadRoomLastReadSeq,
+  loadStudyChatProfile,
+  reportSitePresenceStatus,
+  saveRoomLastReadSeq,
+  sendRoomMessage,
+  type BattleReportPayload,
+  type StudyChatProfile,
+} from './utils/chatRoomClient';
 import {
   CompanionNotificationAnchor,
   type AffinityGainPillPayload,
@@ -263,6 +319,30 @@ export default function App() {
   const [aiTargetedSeed, setAiTargetedSeed] =
     useState<AiTargetedModalSeed | null>(null);
   const [characterModalOpen, setCharacterModalOpen] = useState(false);
+  const [studyChatOpen, setStudyChatOpen] = useState(false);
+  const studyChatOpenRef = useRef(studyChatOpen);
+  studyChatOpenRef.current = studyChatOpen;
+  const [studyChatUnread, setStudyChatUnread] = useState(false);
+  const [activeStudyChatRoomId, setActiveStudyChatRoomId] = useState<string>(
+    () => loadActiveRoom().roomId
+  );
+  const [siteOnlineCount, setSiteOnlineCount] = useState<number>(0);
+  const [pendingShareQuestion, setPendingShareQuestion] =
+    useState<PendingShareQuestionRequest | null>(null);
+  const [pendingShareBank, setPendingShareBank] =
+    useState<PendingShareBankRequest | null>(null);
+  const [pendingShareNote, setPendingShareNote] =
+    useState<PendingShareNoteRequest | null>(null);
+  const [pendingShareBattleReport, setPendingShareBattleReport] =
+    useState<PendingShareBattleReportRequest | null>(null);
+  const [isIdleForPresence, setIsIdleForPresence] = useState(false);
+  const studyChatMetaRef = useRef<{
+    profile: StudyChatProfile;
+    roomId: string;
+  }>({
+    profile: loadStudyChatProfile(),
+    roomId: loadActiveRoom().roomId || PUBLIC_LOBBY_ROOM_ID,
+  });
   const [openAiNonce, setOpenAiNonce] = useState(0);
   const [openAiPrefillPrompt, setOpenAiPrefillPrompt] = useState('');
   const [openAiSettingsNonce, setOpenAiSettingsNonce] = useState(0);
@@ -356,6 +436,50 @@ export default function App() {
 
   const handleCloseCharacterModal = useCallback(() => {
     setCharacterModalOpen(false);
+  }, []);
+
+  // Site-wide Announcements & Public Shared Repository Hub state
+  const [hubOpen, setHubOpen] = useState(false);
+  const [hubInitialTab, setHubInitialTab] = useState<HubActiveTab>('announcements');
+  const [activeAnnouncements, setActiveAnnouncements] = useState<AnnouncementItem[]>([]);
+  const [dismissedAnnouncements, setDismissedAnnouncements] = useState<
+    Record<string, number>
+  >(() => loadDismissedAnnouncements());
+
+  const refreshPublicAnnouncements = useCallback(async () => {
+    try {
+      const data = await fetchPublicAnnouncements();
+      setActiveAnnouncements(data.items);
+    } catch {
+      // Silent failure when offline or backend unreachable
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshPublicAnnouncements();
+  }, [refreshPublicAnnouncements]);
+
+  const unreadAnnouncements = useMemo(
+    () => getUnreadAnnouncements(activeAnnouncements, dismissedAnnouncements),
+    [activeAnnouncements, dismissedAnnouncements]
+  );
+  const unreadModalAnnouncements = useMemo(
+    () => unreadAnnouncements.filter((a) => a.displayMode === 'modal'),
+    [unreadAnnouncements]
+  );
+  const unreadBannerAnnouncement = useMemo(
+    () => unreadAnnouncements.find((a) => a.displayMode === 'banner') ?? null,
+    [unreadAnnouncements]
+  );
+  const hasUnreadAnnouncements = unreadAnnouncements.length > 0;
+
+  const handleDismissAnnouncement = useCallback((item: AnnouncementItem) => {
+    setDismissedAnnouncements(markAnnouncementDismissed(item.id, item.updatedAtMs));
+  }, []);
+
+  const handleOpenHub = useCallback((tab: HubActiveTab = 'announcements') => {
+    setHubInitialTab(tab);
+    setHubOpen(true);
   }, []);
 
   // Live AI Commentary floating bubble state & concurrency guards
@@ -847,8 +971,9 @@ export default function App() {
     const cloned = cloneBankAsEditableCopy(builtinBank);
     const repairedCopy = applyQuestionRepairsToBank(cloned, suggestionsById);
 
-    // Migrate per-question study progress and bookmarks 1:1 to the editable copy
+    // Migrate per-question study progress, bookmarks, and pitfall notes 1:1 to the editable copy
     saveBankStudyState(repairedCopy.id, studyState);
+    cloneBankQuestionNotes(builtinBank.id, repairedCopy.id);
     loadedStudyBankIdRef.current = repairedCopy.id;
 
     const nextTotalBanks = bankStore.banks.length + 1;
@@ -1008,7 +1133,20 @@ export default function App() {
     };
   }, [activeQuestions, wrongQuestions, activeWrongQuestionId, studyState.progressById]);
 
-  const focusMode = Boolean(prefs.focusMode);
+  const layoutMode = resolvePracticeLayoutMode(
+    prefs.practiceLayoutMode,
+    prefs.focusMode
+  );
+  const focusMode = layoutMode === 'focus';
+  const isKaoshibaoMode = layoutMode === 'kaoshibao';
+  const stemFontSize = clampStemFontSize(
+    prefs.stemFontSize ?? DEFAULT_STEM_FONT_SIZE
+  );
+  const optionFontSize = clampOptionFontSize(
+    prefs.optionFontSize ?? DEFAULT_OPTION_FONT_SIZE
+  );
+  const kaoshibaoShowMascot = Boolean(prefs.kaoshibaoShowMascot);
+
   const [pomodoroOpen, setPomodoroOpen] = useState(false);
   const pomodoroToggleRef = useRef<HTMLButtonElement | null>(null);
   const pomodoroController = useFocusPomodoroTimer(focusMode);
@@ -1027,20 +1165,211 @@ export default function App() {
   const showComboAnimation = prefs.showComboAnimation ?? true;
   const showAffinityToast = prefs.showAffinityToast ?? true;
 
-  const handleToggleFocusMode = () => {
-    setPrefs((prev) => {
-      const nextFocus = !prev.focusMode;
-      if (nextFocus) {
-        setPomodoroOpen(false);
-        cancelPendingLiveComment();
-        dismissLiveBubble();
-        setLevelUpCelebration(null);
-        setToasts([]);
-        clearAffinityPillTimers();
-        setAffinityPill(null);
-      }
-      return { ...prev, focusMode: nextFocus };
+  // Clear unread indicator whenever the study chat drawer opens
+  useEffect(() => {
+    if (studyChatOpen) {
+      setStudyChatUnread(false);
+    }
+  }, [studyChatOpen]);
+
+  // Lightweight site-wide online presence & room_unread stream (auto-connected on page load, independent of chat room entry)
+  useEffect(() => {
+    const clientId = getOrCreateChatClientId();
+    const initialRoomId = loadActiveRoom().roomId;
+    const disconnect = connectSitePresenceStream({
+      clientId,
+      activeRoomId: initialRoomId,
+      onOnlineCount: (count) => {
+        setSiteOnlineCount(count);
+      },
+      onRoomUnread: (ev) => {
+        if (studyChatOpenRef.current) return;
+        if (!ev.roomId || ev.seq <= 0) return;
+        if (ev.senderClientId && ev.senderClientId === clientId) return;
+        const lastRead = loadRoomLastReadSeq(ev.roomId);
+        if (ev.isSnapshot) {
+          if (lastRead > 0) {
+            if (ev.seq > lastRead) setStudyChatUnread(true);
+          } else {
+            const isRecent24h =
+              typeof ev.createdAtMs === 'number' &&
+              Date.now() - ev.createdAtMs < 24 * 60 * 60 * 1000;
+            if (isRecent24h) {
+              setStudyChatUnread(true);
+            } else {
+              saveRoomLastReadSeq(ev.roomId, ev.seq);
+            }
+          }
+          return;
+        }
+        if (ev.seq > lastRead) {
+          setStudyChatUnread(true);
+        }
+      },
     });
+    return () => {
+      disconnect();
+    };
+  }, []);
+
+  const currentActivityText = useMemo(() => {
+    if (isIdleForPresence) return '发呆中';
+    const bankShort = activeBank?.name ? activeBank.name.slice(0, 10) : '题库';
+    const streak = companionStore.currentStreak ?? 0;
+    if (inExamMode) return `冲刺模拟考 · ${bankShort}`;
+    if (activeTab === 'wrong' || drillWrongOnly) return `复盘错题本 · ${bankShort}`;
+    if (activeTab === 'bank') return `整理题库 · ${bankShort}`;
+    if (activeTab === 'progress') return '复盘学习进度';
+    if (streak >= 3) return `刷「${bankShort}」· ${streak}连对`;
+    return `刷「${bankShort}」`;
+  }, [
+    isIdleForPresence,
+    activeBank?.name,
+    companionStore.currentStreak,
+    inExamMode,
+    activeTab,
+    drillWrongOnly,
+  ]);
+
+  // Track user idle (>3min without interaction -> '发呆中')
+  useEffect(() => {
+    let timer = window.setTimeout(() => setIsIdleForPresence(true), 180_000);
+    const reset = () => {
+      setIsIdleForPresence((prev) => (prev ? false : prev));
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setIsIdleForPresence(true), 180_000);
+    };
+    const events = ['pointerdown', 'keydown', 'scroll'];
+    for (const ev of events) window.addEventListener(ev, reset, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      for (const ev of events) window.removeEventListener(ev, reset);
+    };
+  }, []);
+
+  // Throttled silent status reporter for dual-layer buddy status strip & active unread room tracking
+  const lastReportedPresenceRef = useRef('');
+  useEffect(() => {
+    const profile = studyChatMetaRef.current.profile;
+    const key = `${profile.nickname}|${profile.avatarId}|${equippedTitle}|${isGoldTitle ? 1 : 0}|${currentActivityText}|${activeStudyChatRoomId}`;
+    if (key === lastReportedPresenceRef.current) return;
+    const timer = window.setTimeout(() => {
+      lastReportedPresenceRef.current = key;
+      void reportSitePresenceStatus({
+        clientId: getOrCreateChatClientId(),
+        nickname: profile.nickname,
+        avatarId: profile.avatarId,
+        equippedTitle: equippedTitle || undefined,
+        isGoldTitle,
+        activityText: currentActivityText,
+        activeRoomId: activeStudyChatRoomId,
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [equippedTitle, isGoldTitle, currentActivityText, activeStudyChatRoomId]);
+
+  const handleShareBankToChat = useCallback((bank: QuestionBank) => {
+    setBankManagerOpen(false);
+    setPendingShareBank({ nonce: Date.now(), bank });
+    setStudyChatOpen(true);
+  }, []);
+
+  const handleShareNoteToChat = useCallback(
+    (question: Question, noteContent: string) => {
+      const cleanNote = noteContent.trim();
+      if (!cleanNote) return;
+      setPendingShareNote({
+        nonce: Date.now(),
+        payload: {
+          questionId: question.id,
+          bankName: activeBank?.name ?? '当前题库',
+          stemSummary: question.stem.slice(0, 80),
+          answerSummary:
+            question.answerSummary?.slice(0, 60) ||
+            (question.correctAnswers ?? []).join('、') ||
+            undefined,
+          noteBody: cleanNote.slice(0, 800),
+        },
+      });
+      setStudyChatOpen(true);
+    },
+    [activeBank?.name]
+  );
+
+  const handleShareBattleReportToChat = useCallback(
+    (report: BattleReportPayload) => {
+      setPendingShareBattleReport({
+        nonce: Date.now(),
+        payload: {
+          ...report,
+          equippedTitle: report.equippedTitle || equippedTitle || undefined,
+          isGoldTitle: report.isGoldTitle ?? (isGoldTitle || undefined),
+        },
+      });
+      setStudyChatOpen(true);
+    },
+    [equippedTitle, isGoldTitle]
+  );
+
+  const handleChangeLayoutMode = (nextMode: PracticeLayoutMode) => {
+    // Always clear stale AI drawer open triggers so switching modes never auto-opens the AI drawer
+    setOpenAiNonce(0);
+    setOpenAiSettingsNonce(0);
+    setOpenAiPrefillPrompt('');
+    setAiAutoActionRequest(null);
+
+    if (nextMode === 'focus') {
+      setPomodoroOpen(false);
+      cancelPendingLiveComment();
+      dismissLiveBubble();
+      setLevelUpCelebration(null);
+      setToasts([]);
+      clearAffinityPillTimers();
+      setAffinityPill(null);
+    } else if (nextMode === 'kaoshibao') {
+      setInExamMode(false);
+      setActiveTab('practice');
+      setPomodoroOpen(false);
+      cancelPendingLiveComment();
+      dismissLiveBubble();
+    }
+
+    setPrefs((prev) => ({
+      ...prev,
+      practiceLayoutMode: nextMode,
+      focusMode: nextMode === 'focus',
+    }));
+  };
+
+  const handleToggleFocusMode = () => {
+    handleChangeLayoutMode(focusMode ? 'normal' : 'focus');
+  };
+
+  const handleChangeStemFontSize = (size: number) => {
+    setPrefs((prev) => ({ ...prev, stemFontSize: clampStemFontSize(size) }));
+  };
+
+  const handleChangeOptionFontSize = (size: number) => {
+    setPrefs((prev) => ({
+      ...prev,
+      optionFontSize: clampOptionFontSize(size),
+    }));
+  };
+
+  const handleResetScaleAndFonts = () => {
+    setPrefs((prev) => ({
+      ...prev,
+      uiScale: 1,
+      stemFontSize: DEFAULT_STEM_FONT_SIZE,
+      optionFontSize: DEFAULT_OPTION_FONT_SIZE,
+    }));
+  };
+
+  const handleToggleKaoshibaoShowMascot = () => {
+    setPrefs((prev) => ({
+      ...prev,
+      kaoshibaoShowMascot: !prev.kaoshibaoShowMascot,
+    }));
   };
 
   const handleToggleShowComboAnimation = () => {
@@ -1051,17 +1380,15 @@ export default function App() {
   };
 
   const handleToggleShowAffinityToast = () => {
-    setPrefs((prev) => {
-      const nextVal = !(prev.showAffinityToast ?? true);
-      if (!nextVal) {
-        clearAffinityPillTimers();
-        setAffinityPill(null);
-      }
-      return {
-        ...prev,
-        showAffinityToast: nextVal,
-      };
-    });
+    const nextVal = !(prefs.showAffinityToast ?? true);
+    if (!nextVal) {
+      clearAffinityPillTimers();
+      setAffinityPill(null);
+    }
+    setPrefs((prev) => ({
+      ...prev,
+      showAffinityToast: nextVal,
+    }));
   };
 
   const handleChangeMascotViewMode = (mascotViewMode: MascotViewMode) => {
@@ -1120,6 +1447,67 @@ export default function App() {
     setPrefs((prev) => ({
       ...prev,
       wrongClearThreshold: clampWrongClearThreshold(threshold),
+    }));
+  };
+
+  const wrongSortBy: WrongBookSortKey = normalizeWrongSortBy(
+    prefs.wrongSortBy ?? DEFAULT_WRONG_SORT_BY
+  );
+  const wrongTimeFilter: WrongTimeRange = normalizeWrongTimeRange(
+    prefs.wrongTimeFilter
+  );
+  const wrongOnlyWithNotes = Boolean(prefs.wrongOnlyWithNotes);
+  const wrongArchiveTab: 'active' | 'archived' = normalizeWrongArchiveTab(
+    prefs.wrongArchiveTab
+  );
+
+  const handleChangeWrongSortBy = (nextSort: WrongBookSortKey) => {
+    setPrefs((prev) => ({
+      ...prev,
+      wrongSortBy: normalizeWrongSortBy(nextSort),
+    }));
+  };
+
+  const handleChangeWrongTimeFilter = (nextRange: WrongTimeRange) => {
+    setPrefs((prev) => ({
+      ...prev,
+      wrongTimeFilter: normalizeWrongTimeRange(nextRange),
+    }));
+  };
+
+  const handleToggleWrongOnlyWithNotes = () => {
+    setPrefs((prev) => ({
+      ...prev,
+      wrongOnlyWithNotes: !prev.wrongOnlyWithNotes,
+    }));
+  };
+
+  const handleChangeWrongArchiveTab = (nextTab: 'active' | 'archived') => {
+    setPrefs((prev) => ({
+      ...prev,
+      wrongArchiveTab: normalizeWrongArchiveTab(nextTab),
+    }));
+  };
+
+  const handleResetWrongFilterPrefs = () => {
+    setPrefs((prev) => ({
+      ...prev,
+      wrongSortBy: DEFAULT_WRONG_SORT_BY,
+      wrongTimeFilter: 'all',
+      wrongOnlyWithNotes: false,
+      wrongArchiveTab: 'active',
+    }));
+  };
+
+  const autoNextDelayMs =
+    typeof prefs.autoNextDelayMs === 'number'
+      ? clampAutoNextDelayMs(prefs.autoNextDelayMs)
+      : DEFAULT_AUTO_NEXT_DELAY_MS;
+
+  const handleChangeAutoNextDelayMs = (delayMs: number) => {
+    setPrefs((prev) => ({
+      ...prev,
+      autoNextDelayMs: clampAutoNextDelayMs(delayMs),
     }));
   };
 
@@ -1216,6 +1604,7 @@ export default function App() {
       updatedStore: CompanionStoreState
     ) => {
       if (!prefs.liveAiComment) return;
+      if (aiConfig.provider === 'site_free') return;
 
       cancelPendingLiveComment();
       const seq = liveCommentSeqRef.current;
@@ -1320,6 +1709,7 @@ export default function App() {
         ...opts,
         wrongClearThreshold,
         streakAfterAttempt: nextStreak,
+        skipLastQuestionId: drillWrongOnly,
       }
     );
     setStudyState(nextStudy);
@@ -1341,6 +1731,27 @@ export default function App() {
       isCorrect &&
       Boolean(prevProg?.inWrongBook) &&
       !nextStudy.progressById[question.id]?.inWrongBook;
+
+    // Optional lightweight 1-line broadcast to active same-origin study room (default OFF)
+    if (
+      (enteringFever || clearedWrongNow) &&
+      studyChatMetaRef.current.profile.broadcastActivity
+    ) {
+      const { profile, roomId } = studyChatMetaRef.current;
+      const line = enteringFever
+        ? `🔥 ${profile.nickname} 达成 ${nextStreak} 连击，进入 Fever 专注刷题状态！`
+        : `✅ ${profile.nickname} 刚刚攻克了一道顽固错题！`;
+      void sendRoomMessage(roomId, {
+        clientId: getOrCreateChatClientId(),
+        senderName: profile.nickname,
+        avatarId: profile.avatarId,
+        kind: 'system',
+        text: line,
+      }).catch(() => {
+        // Silently ignore offline/network errors
+      });
+    }
+
     const clearedStubbornNow = isCorrect && (prevProg?.wrongCount ?? 0) >= 3;
     const nextDailyStreak = computeNextStudyStreak(
       nextStore.metrics.lastStudyDateKey,
@@ -2304,7 +2715,6 @@ export default function App() {
   const handleResetAnswerMarks = () => {
     setStudyState((prev) => resetAnswerMarks(prev));
     setCompanionStore((prev) => ({ ...prev, currentStreak: 0 }));
-    setDrillWrongOnly(false);
     setResetVersion((v) => v + 1);
   };
 
@@ -2316,6 +2726,49 @@ export default function App() {
     setResetVersion((v) => v + 1);
   };
 
+  const localQuestionIds = useMemo(
+    () => new Set(activeQuestions.map((q) => q.id)),
+    [activeQuestions]
+  );
+
+  const currentChatQuestionPayload = useMemo(() => {
+    const q = activePracticeContext?.question;
+    if (!q) return null;
+    const chapterTitle =
+      activeChapters.find((c) => c.id === q.chapterId)?.title ?? '';
+    return buildQuestionCardPayload(q, activeBank?.name ?? '当前题库', chapterTitle);
+  }, [activePracticeContext?.question, activeChapters, activeBank?.name]);
+
+  const handleShareQuestionToChat = useCallback(
+    (question: Question) => {
+      const chapterTitle =
+        activeChapters.find((c) => c.id === question.chapterId)?.title ?? '';
+      const payload = buildQuestionCardPayload(
+        question,
+        activeBank?.name ?? '当前题库',
+        chapterTitle
+      );
+      setPendingShareQuestion({ nonce: Date.now(), payload });
+      setStudyChatOpen(true);
+    },
+    [activeChapters, activeBank?.name]
+  );
+
+  const handleStudyChatProfileChange = useCallback(
+    (profile: StudyChatProfile, activeRoomId: string) => {
+      studyChatMetaRef.current = { profile, roomId: activeRoomId };
+      setActiveStudyChatRoomId((prev) => (prev === activeRoomId ? prev : activeRoomId));
+    },
+    []
+  );
+
+  const handleActiveStudyChatRoomChange = useCallback((activeRoomId: string) => {
+    studyChatMetaRef.current.roomId = activeRoomId;
+    setActiveStudyChatRoomId((prev) => (prev === activeRoomId ? prev : activeRoomId));
+  }, []);
+
+  const isKaoshibaoImmersive =
+    isKaoshibaoMode && Boolean(activeBank) && !inExamMode && activeTab === 'practice';
   const showPracticeComboHud =
     !focusMode &&
     showComboAnimation &&
@@ -2332,9 +2785,17 @@ export default function App() {
     ? overallStats.wrongActiveCount
     : Math.max(0, overallStats.totalQuestions - overallStats.practicedCount);
 
+  const quizFontVarsStyle = {
+    '--quiz-stem-size': `${stemFontSize}px`,
+    '--quiz-option-size': `${optionFontSize}px`,
+  } as CSSProperties;
+
   return (
-    <div className="min-h-screen flex flex-col bg-canvas text-ink transition-colors duration-200 overflow-x-clip">
-      {!focusMode && (
+    <div
+      style={quizFontVarsStyle}
+      className="min-h-screen flex flex-col bg-canvas text-ink transition-colors duration-200 overflow-x-clip"
+    >
+      {!focusMode && !isKaoshibaoImmersive && (
         <TopNav
           activeTab={activeTab}
           wrongCount={overallStats.wrongActiveCount}
@@ -2360,13 +2821,22 @@ export default function App() {
             }
           }}
           onOpenBankManager={() => setBankManagerOpen(true)}
+          onOpenStudyChat={() => setStudyChatOpen(true)}
+          hasStudyChatUnread={studyChatUnread}
+          siteOnlineCount={siteOnlineCount}
+          onOpenAnnouncementHub={() => handleOpenHub('announcements')}
+          hasUnreadAnnouncements={hasUnreadAnnouncements}
         />
       )}
 
       <main
-        className={`flex-1 w-full max-w-[1280px] mx-auto px-3.5 sm:px-6 lg:px-8 py-3.5 sm:py-6 ${
-          focusMode && pomodoroOpen ? 'pb-36 sm:pb-32' : ''
-        }`}
+        className={
+          isKaoshibaoImmersive
+            ? 'flex-1 w-full'
+            : `flex-1 w-full max-w-[1280px] mx-auto px-3.5 sm:px-6 lg:px-8 py-3.5 sm:py-6 ${
+                focusMode && pomodoroOpen ? 'pb-36 sm:pb-32' : ''
+              }`
+        }
       >
         {focusMode ? (
           <FocusTopBar
@@ -2386,19 +2856,57 @@ export default function App() {
             onTogglePomodoro={() => setPomodoroOpen((prev) => !prev)}
             onExitFocus={handleToggleFocusMode}
           />
-        ) : (
-          <ThemeSwitcherBar
-            theme={prefs.theme}
-            uiScale={prefs.uiScale}
-            focusMode={focusMode}
-            onChangeTheme={handleChangeTheme}
-            onChangeUiScale={handleChangeUiScale}
-            onToggleFocusMode={handleToggleFocusMode}
-          />
-        )}
+        ) : !isKaoshibaoImmersive ? (
+          <>
+            <ThemeSwitcherBar
+              theme={prefs.theme}
+              uiScale={prefs.uiScale}
+              stemFontSize={stemFontSize}
+              optionFontSize={optionFontSize}
+              layoutMode={layoutMode}
+              onChangeTheme={handleChangeTheme}
+              onChangeUiScale={handleChangeUiScale}
+              onChangeStemFontSize={handleChangeStemFontSize}
+              onChangeOptionFontSize={handleChangeOptionFontSize}
+              onResetScaleAndFonts={handleResetScaleAndFonts}
+              onChangeLayoutMode={handleChangeLayoutMode}
+            />
+            {isKaoshibaoMode && (
+              <div className="mb-3 px-3.5 py-2 rounded-xl bg-brand-soft/75 border border-brand-border flex items-center justify-between gap-3 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-medium text-brand-text">
+                  <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>当前为考试宝模式，正临时查看其他模块</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInExamMode(false);
+                    setActiveTab('practice');
+                  }}
+                  className="px-3 py-1 rounded-full bg-brand text-white font-semibold hover:bg-brand-hover transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  返回考试宝刷题
+                </button>
+              </div>
+            )}
+            <AnnouncementBannerBar
+              announcement={unreadBannerAnnouncement}
+              onOpenHub={() => handleOpenHub('announcements')}
+              onDismiss={handleDismissAnnouncement}
+            />
+          </>
+        ) : null}
 
         {/* Scalable Main Workspace (leaves TopNav, Popovers, Modals, ComboHud & Floating AI Tutor crisp at 100%) */}
-        <div style={{ zoom: prefs.uiScale }}>
+        <div
+          style={
+            isKaoshibaoImmersive
+              ? undefined
+              : {
+                  zoom: prefs.uiScale,
+                }
+          }
+        >
           {!activeBank ? (
             <div className="max-w-xl mx-auto mt-8 bg-surface border border-line rounded-2xl p-8 text-center space-y-4">
               <div className="w-12 h-12 rounded-2xl bg-brand-soft border border-brand-border mx-auto flex items-center justify-center">
@@ -2469,6 +2977,7 @@ export default function App() {
               onCompleteRankedRun={handleCompleteRankedRun}
               onLiveGameContextChange={handleLiveGameContextChange}
               onFinishExam={handleFinishExam}
+              onShareBattleReport={handleShareBattleReportToChat}
               onExit={() => {
                 setPracticeQuestionId(null);
                 setPracticeChapter('all');
@@ -2483,11 +2992,41 @@ export default function App() {
               allQuestions={activeQuestions}
               studyState={studyState}
               theme={prefs.theme}
+              layoutMode={layoutMode}
               focusMode={focusMode}
+              stemFontSize={stemFontSize}
+              optionFontSize={optionFontSize}
+              kaoshibaoShowMascot={kaoshibaoShowMascot}
+              siteOnlineCount={siteOnlineCount}
+              hasStudyChatUnread={studyChatUnread}
+              hasUnreadAnnouncements={hasUnreadAnnouncements}
+              onChangeLayoutMode={handleChangeLayoutMode}
+              onChangeTheme={handleChangeTheme}
+              onChangeStemFontSize={handleChangeStemFontSize}
+              onChangeOptionFontSize={handleChangeOptionFontSize}
+              onToggleKaoshibaoShowMascot={handleToggleKaoshibaoShowMascot}
+              onOpenBankManager={() => setBankManagerOpen(true)}
+              onOpenStudyChat={() => setStudyChatOpen(true)}
+              onOpenAnnouncementHub={() => handleOpenHub('announcements')}
+              onStartExam={() => setInExamMode(true)}
+              onSelectTab={handleSelectTab}
               onToggleFocusMode={handleToggleFocusMode}
               onRemainingCountChange={setFocusRemainingCount}
               shuffleMode={prefs.shuffleMode}
               autoNextOnCorrect={prefs.autoNextOnCorrect}
+              autoNextDelayMs={autoNextDelayMs}
+              onChangeAutoNextDelayMs={handleChangeAutoNextDelayMs}
+              wrongClearThreshold={wrongClearThreshold}
+              onChangeWrongClearThreshold={handleChangeWrongClearThreshold}
+              wrongSortBy={wrongSortBy}
+              onChangeWrongSortBy={handleChangeWrongSortBy}
+              wrongTimeFilter={wrongTimeFilter}
+              onChangeWrongTimeFilter={handleChangeWrongTimeFilter}
+              wrongOnlyWithNotes={wrongOnlyWithNotes}
+              onToggleWrongOnlyWithNotes={handleToggleWrongOnlyWithNotes}
+              wrongArchiveTab={wrongArchiveTab}
+              onChangeWrongArchiveTab={handleChangeWrongArchiveTab}
+              onResetWrongFilterPrefs={handleResetWrongFilterPrefs}
               showComboAnimation={showComboAnimation}
               showAffinityToast={showAffinityToast}
               onToggleShuffle={handleToggleShuffle}
@@ -2497,11 +3036,22 @@ export default function App() {
               resetVersion={resetVersion}
               onResetAnswerMarks={handleResetAnswerMarks}
               initialChapter={practiceChapter}
+              onConsumeInitialChapter={() => setPracticeChapter('all')}
               initialQuestionId={practiceQuestionId}
               initialQuestionForceFresh={practiceForceFresh}
               onConsumeInitialQuestion={handleConsumeInitialQuestion}
               drillWrongOnly={drillWrongOnly}
+              onEnterWrongDrill={handleStartWrongDrill}
               onExitWrongDrill={() => setDrillWrongOnly(false)}
+              onOpenLegacyWrongList={() => {
+                setInExamMode(false);
+                setDrillWrongOnly(false);
+                setActiveTab('wrong');
+              }}
+              onClearAllWrong={handleClearAllWrong}
+              onToggleArchiveWrong={handleToggleArchiveWrong}
+              onLaunchWrongTagExam={handleLaunchWrongTagExam}
+              onOpenAiTargetedQuiz={handleOpenAiTargetedQuiz}
               customPracticeSession={customPracticeSession}
               onExitCustomSession={() => setCustomPracticeSession(null)}
               onRecordAttempt={handleRecordAttempt}
@@ -2509,6 +3059,8 @@ export default function App() {
               onRemoveWrong={handleRemoveWrong}
               onActiveQuestionChange={handleActivePracticeContextChange}
               onAskAiCurrent={handleAskAiCurrent}
+              onShareQuestionToChat={handleShareQuestionToChat}
+              onShareNoteToChat={handleShareNoteToChat}
               activeCharacter={activeCharacter}
               activeBond={activeBond}
               intimacyLevelInfo={intimacyLevelInfo}
@@ -2542,6 +3094,14 @@ export default function App() {
               focusMode={focusMode}
               wrongClearThreshold={wrongClearThreshold}
               onChangeWrongClearThreshold={handleChangeWrongClearThreshold}
+              sortBy={wrongSortBy}
+              onChangeSortBy={handleChangeWrongSortBy}
+              timeFilter={wrongTimeFilter}
+              onChangeTimeFilter={handleChangeWrongTimeFilter}
+              onlyWithNotes={wrongOnlyWithNotes}
+              onToggleOnlyWithNotes={handleToggleWrongOnlyWithNotes}
+              archiveTab={wrongArchiveTab}
+              onChangeArchiveTab={handleChangeWrongArchiveTab}
               activeWrongQuestionId={activeWrongQuestionId}
               onSelectWrongQuestion={setActiveWrongQuestionId}
               onAskAiForWrong={handleAskAiForWrong}
@@ -2553,6 +3113,7 @@ export default function App() {
               onLaunchWrongTagExam={handleLaunchWrongTagExam}
               onGoPractice={() => handleSelectTab('practice')}
               onOpenAiTargetedQuiz={handleOpenAiTargetedQuiz}
+              onShareNoteToChat={handleShareNoteToChat}
             />
           ) : activeTab === 'bank' ? (
             <QuestionBankView
@@ -2609,19 +3170,21 @@ export default function App() {
         </div>
       </main>
 
-      <footer className="border-t border-line bg-surface mt-10 sm:mt-12">
-        <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-ink-3 text-center sm:text-left">
-          <span>
-            医考精练 · {activeBank?.name ?? '多学科医学刷题平台'}（共{' '}
-            {activeQuestions.length} 题 · 共 {bankStore.banks.length} 套题库）
-          </span>
-          <span>
-            {focusMode
-              ? '多题库独立存储 · 5大主题 · 专注刷题模式'
-              : '多题库独立存储 · 5大主题 · 2D/3D悬浮学伴 · 荣誉成就与三大刷题挑战'}
-          </span>
-        </div>
-      </footer>
+      {!isKaoshibaoImmersive && (
+        <footer className="border-t border-line bg-surface mt-10 sm:mt-12">
+          <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-ink-3 text-center sm:text-left">
+            <span>
+              医考精练 · {activeBank?.name ?? '多学科医学刷题平台'}（共{' '}
+              {activeQuestions.length} 题 · 共 {bankStore.banks.length} 套题库）
+            </span>
+            <span>
+              {focusMode
+                ? '多题库独立存储 · 5大主题 · 专注刷题模式'
+                : '多题库独立存储 · 5大主题 · 2D/3D悬浮学伴 · 荣誉成就与三大刷题挑战'}
+            </span>
+          </div>
+        </footer>
+      )}
 
       {/* Practice-only Dynamic Combo HUD (hidden in Focus Mode) */}
       {showPracticeComboHud && (
@@ -2667,6 +3230,33 @@ export default function App() {
         onOpenAiImport={() => setAiImportOpen(true)}
         onOpenExcelImport={() => setExcelImportOpen(true)}
         onOpenTimeCapsule={() => setTimeCapsuleOpen(true)}
+        onShareBankToChat={handleShareBankToChat}
+        onOpenPublicRepo={() => handleOpenHub('repo')}
+      />
+
+      {!focusMode && !hubOpen && unreadModalAnnouncements.length > 0 && (
+        <AnnouncementAutoPopupModal
+          announcements={unreadModalAnnouncements}
+          onDismiss={handleDismissAnnouncement}
+          onOpenFullHub={() => handleOpenHub('announcements')}
+          onImportJsonBank={handleImportJsonBank}
+          onAdoptCharacter={handleCreateCharacter}
+        />
+      )}
+
+      <AnnouncementRepoHubModal
+        open={hubOpen}
+        initialTab={hubInitialTab}
+        localBanks={bankStore.banks}
+        onClose={() => setHubOpen(false)}
+        onGoPractice={() => {
+          setHubOpen(false);
+          setInExamMode(false);
+          setActiveTab('practice');
+        }}
+        onImportJsonBank={handleImportJsonBank}
+        onAdoptCharacter={handleCreateCharacter}
+        onAnnouncementsChanged={() => void refreshPublicAnnouncements()}
       />
 
       <TimeCapsuleModal
@@ -2737,56 +3327,93 @@ export default function App() {
         onTestMascotReaction={handleTestMascotReaction}
       />
 
-      {!focusMode && (
-        <AiTutorWidget
-          theme={prefs.theme}
-          activeBankId={activeBank?.id ?? null}
-          activeBankName={activeBank?.name ?? '医学综合题库'}
-          aiConfig={aiConfig}
-          onChangeAiConfig={setAiConfig}
-          openSettingsNonce={openAiSettingsNonce}
-          chapters={activeChapters}
-          allQuestions={activeQuestions}
-          studyState={studyState}
-          activeTab={activeTab}
-          inExamMode={inExamMode}
-          activePracticeContext={activePracticeContext}
-          activeWrongContext={activeWrongContext}
-          activeExamContext={activeExamContext}
-          wrongQuestions={wrongQuestions}
-          openRequestNonce={openAiNonce}
-          openPrefillPrompt={openAiPrefillPrompt}
-          autoActionRequest={aiAutoActionRequest}
-          activeCharacter={activeCharacter}
-          activeBond={activeBond}
-          intimacyLevelInfo={intimacyLevelInfo}
-          currentStreak={companionStore.currentStreak}
-          isFever={isFever || liveGameContext.isGameFever}
-          isLateNightCare={isLateNightCare}
-          isStrictWarning={liveGameContext.isStrictWarning}
-          companionPromptContext={companionPromptContext}
-          liveAiComment={prefs.liveAiComment}
-          onToggleLiveAiComment={handleToggleLiveAiComment}
-          liveBubble={liveBubble}
-          onDismissLiveBubble={dismissLiveBubble}
-          equippedTitle={equippedTitle}
-          isGoldTitle={isGoldTitle}
-          onOpenCharacterManager={() => setCharacterModalOpen(true)}
-          onUpdateNickname={handleUpdateNickname}
-          onAwardFeynmanGrade={handleAwardFeynmanGrade}
-          onAiQuerySent={handleAiQuerySent}
-          onSelectWrongQuestion={setActiveWrongQuestionId}
-          onGoPractice={() => handleSelectTab('practice')}
-          mascotViewMode={prefs.mascotViewMode ?? 'paper2d'}
-          mascotProportion={prefs.mascotProportion ?? 'normal'}
-          mascotScale={prefs.mascotScale ?? 1}
-          onChangeMascotViewMode={handleChangeMascotViewMode}
-          onChangeMascotProportion={handleChangeMascotProportion}
-          onChangeMascotScale={handleChangeMascotScale}
-          mascotReaction={mascotReaction}
-          suspendLive2d={characterModalOpen}
-        />
-      )}
+      <StudyChatRoomDrawer
+        open={studyChatOpen}
+        onClose={() => setStudyChatOpen(false)}
+        siteOnlineCount={siteOnlineCount}
+        activeBankId={activeBank?.id ?? null}
+        activeBankName={activeBank?.name ?? '当前题库'}
+        activeBankQuestions={activeQuestions}
+        equippedTitle={equippedTitle}
+        isGoldTitle={isGoldTitle}
+        activityText={currentActivityText}
+        currentQuestionPayload={currentChatQuestionPayload}
+        localQuestionIds={localQuestionIds}
+        pendingShareQuestion={pendingShareQuestion}
+        onConsumePendingShareQuestion={() => setPendingShareQuestion(null)}
+        pendingShareBank={pendingShareBank}
+        onConsumePendingShareBank={() => setPendingShareBank(null)}
+        pendingShareNote={pendingShareNote}
+        onConsumePendingShareNote={() => setPendingShareNote(null)}
+        pendingShareBattleReport={pendingShareBattleReport}
+        onConsumePendingShareBattleReport={() => setPendingShareBattleReport(null)}
+        onJumpToQuestion={(questionId) => {
+          handleJumpToQuestion(questionId);
+          setStudyChatOpen(false);
+        }}
+        onImportBank={handleImportJsonBank}
+        onAdoptCharacter={handleCreateCharacter}
+        onProfileChange={handleStudyChatProfileChange}
+        onActiveRoomChange={handleActiveStudyChatRoomChange}
+        onUnreadChange={setStudyChatUnread}
+      />
+
+      <AiTutorWidget
+        theme={prefs.theme}
+        activeBankId={activeBank?.id ?? null}
+        activeBankName={activeBank?.name ?? '医学综合题库'}
+        aiConfig={aiConfig}
+        onChangeAiConfig={setAiConfig}
+        openSettingsNonce={openAiSettingsNonce}
+        chapters={activeChapters}
+        allQuestions={activeQuestions}
+        studyState={studyState}
+        activeTab={activeTab}
+        inExamMode={inExamMode}
+        activePracticeContext={activePracticeContext}
+        activeWrongContext={activeWrongContext}
+        activeExamContext={activeExamContext}
+        wrongQuestions={wrongQuestions}
+        openRequestNonce={openAiNonce}
+        openPrefillPrompt={openAiPrefillPrompt}
+        autoActionRequest={aiAutoActionRequest}
+        onConsumeAutoActionRequest={() => setAiAutoActionRequest(null)}
+        activeCharacter={activeCharacter}
+        activeBond={activeBond}
+        intimacyLevelInfo={intimacyLevelInfo}
+        currentStreak={companionStore.currentStreak}
+        isFever={isFever || liveGameContext.isGameFever}
+        isLateNightCare={isLateNightCare}
+        isStrictWarning={liveGameContext.isStrictWarning}
+        companionPromptContext={companionPromptContext}
+        liveAiComment={prefs.liveAiComment}
+        onToggleLiveAiComment={handleToggleLiveAiComment}
+        liveBubble={liveBubble}
+        onDismissLiveBubble={dismissLiveBubble}
+        equippedTitle={equippedTitle}
+        isGoldTitle={isGoldTitle}
+        onOpenCharacterManager={() => setCharacterModalOpen(true)}
+        onUpdateNickname={handleUpdateNickname}
+        onAwardFeynmanGrade={handleAwardFeynmanGrade}
+        onAiQuerySent={handleAiQuerySent}
+        onSelectWrongQuestion={setActiveWrongQuestionId}
+        onGoPractice={() => handleSelectTab('practice')}
+        mascotViewMode={prefs.mascotViewMode ?? 'paper2d'}
+        mascotProportion={prefs.mascotProportion ?? 'normal'}
+        mascotScale={prefs.mascotScale ?? 1}
+        onChangeMascotViewMode={handleChangeMascotViewMode}
+        onChangeMascotProportion={handleChangeMascotProportion}
+        onChangeMascotScale={handleChangeMascotScale}
+        mascotReaction={mascotReaction}
+        suspendLive2d={
+          focusMode ||
+          characterModalOpen ||
+          (isKaoshibaoImmersive && !kaoshibaoShowMascot)
+        }
+        hideFloatingOrb={
+          focusMode || (isKaoshibaoImmersive && !kaoshibaoShowMascot)
+        }
+      />
       {focusMode && (
         <FocusPomodoroBar
           controller={pomodoroController}

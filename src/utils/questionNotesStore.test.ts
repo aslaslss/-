@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   QUESTION_NOTES_STORAGE_KEY,
   clearQuestionNote,
+  cloneBankQuestionNotes,
   getQuestionNote,
   loadAllQuestionNotes,
   mergeQuestionNotes,
@@ -149,5 +150,45 @@ test('mergeQuestionNotes preserves existing user notes and remaps bank IDs witho
     assert.ok(all['bank-local::q-1'].content.includes('本地已有防坑笔记'));
     assert.ok(all['bank-local::q-1'].content.includes('导入的新补充提示'));
     assert.equal(all['bank-local::q-2'].content, '第二题导入笔记');
+  });
+});
+
+test('cloneBankQuestionNotes copies all bank notes and pinned AI snippets to target copy cleanly', () => {
+  withMockWindowStorage(() => {
+    saveQuestionNote('builtin-clinical', 'q-1', '中心性发绀保暖不消退');
+    pinAiSnippetToQuestionNote({
+      bankId: 'builtin-clinical',
+      questionId: 'q-2',
+      snippet: '弛张热温差大于2℃且最低高于正常。',
+      characterName: '莉露',
+      actionLabel: '魔性口诀',
+      nowMs: 1700000000000,
+    });
+    saveQuestionNote('other-bank', 'q-1', '其他题库无关笔记');
+
+    const copiedCount = cloneBankQuestionNotes(
+      'builtin-clinical',
+      'custom-clinical-copy'
+    );
+    assert.equal(copiedCount, 2);
+
+    const copied1 = getQuestionNote('custom-clinical-copy', 'q-1');
+    const copied2 = getQuestionNote('custom-clinical-copy', 'q-2');
+    assert.equal(copied1?.bankId, 'custom-clinical-copy');
+    assert.equal(copied1?.content, '中心性发绀保暖不消退');
+    assert.equal(copied2?.pinnedCount, 1);
+    assert.ok(copied2?.content.includes('弛张热温差大于2℃'));
+    assert.equal(copied2?.pinnedHashes?.length, 1);
+
+    // Source and unrelated banks remain intact
+    assert.equal(
+      getQuestionNote('builtin-clinical', 'q-1')?.content,
+      '中心性发绀保暖不消退'
+    );
+    assert.equal(
+      getQuestionNote('other-bank', 'q-1')?.content,
+      '其他题库无关笔记'
+    );
+    assert.equal(getQuestionNote('custom-clinical-copy', 'q-999'), null);
   });
 });

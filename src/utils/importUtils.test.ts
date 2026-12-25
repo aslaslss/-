@@ -302,3 +302,111 @@ test('PPTX, HTML, RTF, and JSON client-side extractors parse cleanly', async () 
   assert.ok(jsonText.includes('"stem": "测试题"'));
 });
 
+test('B1 matching questions parse cleanly from AI JSON and Excel rows with repeatable ordered answers', () => {
+  const aiRaw = JSON.stringify([
+    {
+      type: 'B1配伍题',
+      chapterLabel: '抗菌药物',
+      stem: '共用备选答案：根据药理特点选出最匹配药物',
+      options: [
+        { key: 'A', text: '青霉素G' },
+        { key: 'B', text: '万古霉素' },
+        { key: 'C', text: '阿奇霉素' },
+        { key: 'D', text: '左氧氟沙星' },
+        { key: 'E', text: '多西环素' },
+      ],
+      subQuestions: [
+        { id: 'sub-1', stem: '耐甲氧西林金葡菌首选', answer: 'B' },
+        { id: 'sub-2', stem: '可致红人综合征', answer: 'B' },
+        { id: 'sub-3', stem: '大环内酯类代表药', answer: 'C' },
+      ],
+      explanation: '万古霉素对MRSA有效；阿奇霉素属大环内酯类。',
+    },
+  ]);
+
+  const drafts = parseAiQuestionsResponse(aiRaw);
+  assert.equal(drafts.length, 1);
+  assert.equal(drafts[0].type, 'matching');
+  assert.equal(drafts[0].subQuestions?.length, 3);
+  assert.deepEqual(drafts[0].correctAnswers, ['B', 'B', 'C']);
+  assert.equal(drafts[0].answerSummary, '1.B  2.B  3.C');
+
+  const bank = buildBankFromDrafts('配伍测试库', drafts);
+  assert.equal(bank.questions[0].type, 'matching');
+  assert.deepEqual(bank.questions[0].correctAnswers, ['B', 'B', 'C']);
+  assert.equal(bank.questions[0].subQuestions?.length, 3);
+
+  // Excel row validation for matching
+  const excelRows: string[][] = [
+    [...EXCEL_TEMPLATE_HEADERS],
+    [
+      '配伍题',
+      '第2章 抗菌药',
+      '共用备选答案\n(1) MRSA 首选药物\n(2) 易致红人综合征\n(3) 支原体肺炎常用药',
+      '青霉素G',
+      '万古霉素',
+      '阿奇霉素',
+      '阿米卡星',
+      '头孢曲松',
+      'B,B,C',
+      '万古霉素覆盖MRSA；阿奇霉素用于支原体。',
+      '抗菌药配伍',
+      '',
+    ],
+  ];
+  const parsedExcel = validateAndNormalizeImportedRows(excelRows);
+  assert.equal(parsedExcel.validCount, 1);
+  assert.equal(parsedExcel.errorCount, 0);
+  const matchingDraft = parsedExcel.items[0].draft;
+  assert.equal(matchingDraft.type, 'matching');
+  assert.equal(matchingDraft.options.length, 5);
+  assert.equal(matchingDraft.subQuestions?.length, 3);
+  assert.deepEqual(matchingDraft.correctAnswers, ['B', 'B', 'C']);
+});
+
+test('splitTextIntoChunks supports split-half down to 800 chars along question boundaries', () => {
+  // Build ~1900 chars of 12 complete questions so halving to ~950 chars produces 2 clean chunks
+  const questions = Array.from({ length: 12 }, (_, idx) => {
+    const n = idx + 1;
+    return [
+      `${n}. 某研究对第${n}组临床样本开展均数比较分析，关于统计量分布与检验效能的说法，下列哪项最为准确？`,
+      'A. 样本量增大时标准误随之缩小且检验效能提升',
+      'B. 显著性水平固定不变时第一类错误概率必然为零',
+      'C. 偏态分布资料始终必须采用参数检验方法处理',
+      'D. 组间方差齐性检验无需在方差分析前进行评估',
+      `答案：A`,
+    ].join('\n');
+  }).join('\n\n');
+
+  assert.ok(questions.length > 1700 && questions.length < 2400);
+  const halfTarget = Math.max(800, Math.floor(questions.length / 2));
+  const split = splitTextIntoChunks(questions, halfTarget);
+
+  assert.ok(split.length >= 2, `Expected >=2 chunks after split-half, got ${split.length}`);
+  // Every chunk should keep question stem together with its options (no orphan option block at start)
+  for (const chunk of split) {
+    assert.ok(!/^[A-E][.、）)]/.test(chunk.trim()), `Chunk started with orphan option: ${chunk.slice(0, 40)}`);
+  }
+  // All 12 questions are preserved without loss
+  const merged = split.join('\n');
+  for (let i = 1; i <= 12; i++) {
+    assert.ok(merged.includes(`${i}. 某研究对第${i}组`), `Missing question ${i}`);
+  }
+});
+
+test('parseAiQuestionsResponse cleanly parses compact JSON omitting optional fields', () => {
+  const compactJson =
+    '[{"type":"single","chapterLabel":"第1章 绪论","stem":"以下哪项属于定量变量？","options":[{"key":"A","text":"血型"},{"key":"B","text":"身高(cm)"},{"key":"C","text":"性别"},{"key":"D","text":"职业"}],"correctAnswers":["B"],"explanation":"身高具有数值大小和度量单位，属于定量变量。","knowledgePoint":"变量类型"}]';
+
+  const drafts = parseAiQuestionsResponse(compactJson);
+  assert.equal(drafts.length, 1);
+  assert.equal(drafts[0].type, 'single');
+  assert.deepEqual(drafts[0].correctAnswers, ['B']);
+  assert.equal(drafts[0].pitfall, undefined);
+  assert.equal(Boolean(drafts[0].aiCompleted), false);
+  assert.equal(drafts[0].subQuestions, undefined);
+
+  const bank = buildBankFromDrafts('紧凑JSON测试', drafts);
+  assert.equal(bank.questions.length, 1);
+  assert.equal(bank.questions[0].correctAnswers[0], 'B');
+});

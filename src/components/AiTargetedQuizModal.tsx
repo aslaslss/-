@@ -29,6 +29,9 @@ import type {
   UserStudyState,
 } from '../types/quiz';
 function formatAiChannelSummary(config: AiProviderConfig): string {
+  if (config.provider === 'site_free') {
+    return `免Key公共池 · ${formatGeminiModelDisplayName(config)}`;
+  }
   if (config.provider === 'custom') {
     const model = config.customModel.trim() || '未配置模型';
     return `自定义渠道 · ${model}`;
@@ -38,7 +41,8 @@ function formatAiChannelSummary(config: AiProviderConfig): string {
 import {
   MISSING_GEMINI_KEY_ERROR,
   callGeminiGenerateContent,
-  resolveEffectiveGeminiModel,
+  isGeminiProviderMode,
+  resolveGeminiExecutionConfig,
 } from '../utils/geminiClient';
 import { formatGeminiModelDisplayName } from '../utils/chatHelpers';
 import { buildTargetedQuizPrompts } from '../utils/aiPrompts';
@@ -53,6 +57,7 @@ import {
   getQuestionTypeLabel,
   isActiveWrongProgress,
 } from '../utils/quizLogic';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 interface AiTargetedQuizModalProps {
   open: boolean;
@@ -89,6 +94,7 @@ const TARGET_TYPE_OPTIONS: Array<{
 }> = [
   { id: 'single', label: '单选题' },
   { id: 'multiple', label: '多选题' },
+  { id: 'matching', label: '配伍题(B1)' },
   { id: 'term', label: '名词解释' },
   { id: 'short', label: '简答题' },
   { id: 'case', label: '综合计算' },
@@ -122,6 +128,7 @@ export function AiTargetedQuizModal({
   onAppendToBank,
   onSaveNewBank,
 }: AiTargetedQuizModalProps) {
+  useBodyScrollLock(open);
   const [step, setStep] = useState<'config' | 'generating' | 'review'>('config');
 
   // Config state
@@ -420,7 +427,8 @@ export function AiTargetedQuizModal({
     try {
       let rawTextResult = '';
 
-      if (aiConfig.provider === 'builtin') {
+      if (isGeminiProviderMode(aiConfig.provider)) {
+        const execCfg = resolveGeminiExecutionConfig(aiConfig);
         const { systemInstruction, userPrompt } = buildTargetedQuizPrompts({
           bankName: activeBank.name,
           count,
@@ -429,18 +437,19 @@ export function AiTargetedQuizModal({
           contextText,
         });
         const { text } = await callGeminiGenerateContent({
-          apiKey: (aiConfig.geminiApiKey ?? '').trim(),
-          model: resolveEffectiveGeminiModel(aiConfig),
-          preferProxy: aiConfig.geminiUseProxy !== false,
+          apiKey: execCfg.apiKey,
+          model: execCfg.model,
+          preferProxy: execCfg.preferProxy,
+          useSiteFree: execCfg.useSiteFree,
           systemInstruction,
           contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
           generationConfig: {
             temperature: 0.45,
-            maxOutputTokens: 8192,
+            maxOutputTokens: 32768,
             responseMimeType: 'application/json',
           },
           signal: controller.signal,
-          timeoutMs: 60_000,
+          timeoutMs: 120_000,
         });
         rawTextResult = text;
       } else {
@@ -629,7 +638,7 @@ export function AiTargetedQuizModal({
       role="dialog"
       aria-modal="true"
       aria-label="AI 靶向出题"
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/50 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[65] flex items-center justify-center p-3 sm:p-5 bg-black/50 backdrop-blur-[2px] touch-none"
       onClick={(e) => {
         if (e.target === e.currentTarget && step !== 'generating') {
           onClose();
@@ -638,7 +647,7 @@ export function AiTargetedQuizModal({
     >
       <div className="w-full max-w-3xl max-h-[90vh] bg-surface border border-line rounded-2xl shadow-2xl flex flex-col overflow-hidden">
         {/* Modal Header */}
-        <div className="px-5 py-4 border-b border-line flex items-center justify-between gap-3 shrink-0">
+        <div className="px-5 py-4 border-b border-line flex items-center justify-between gap-3 shrink-0 touch-none">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-brand-soft border border-brand-border flex items-center justify-center shrink-0">
               <Sparkles
@@ -678,7 +687,7 @@ export function AiTargetedQuizModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-5 space-y-5">
           {errorMsg && (
             <div className="flex items-start gap-2.5 p-3.5 bg-err-bg border border-err-border rounded-xl text-xs text-err-text">
               <AlertCircle
@@ -818,7 +827,7 @@ export function AiTargetedQuizModal({
                         </button>
                       </div>
                     </div>
-                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                    <div className="flex flex-wrap gap-1.5 max-h-28 min-h-0 overflow-y-auto overscroll-y-contain">
                       {chapters.map((ch) => {
                         const active = selectedChapterIds.includes(ch.id);
                         return (
@@ -885,12 +894,12 @@ export function AiTargetedQuizModal({
                 </div>
               </div>
 
-              {/* Target Question Types (strictly 5 types) */}
+              {/* Target Question Types (6 types incl. B1 matching) */}
               <div className="space-y-2">
                 <p className="text-xs font-semibold text-ink">
                   4. 目标题型（可多选，至少保留 1 项）
                 </p>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {TARGET_TYPE_OPTIONS.map((t) => {
                     const active = selectedTypes.includes(t.id);
                     return (
@@ -1080,9 +1089,9 @@ export function AiTargetedQuizModal({
                             {d.options.length > 0 && (
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-ink-2">
                                 {d.options.map((opt) => {
-                                  const isAns = d.correctAnswers.includes(
-                                    opt.key
-                                  );
+                                  const isAns =
+                                    d.type !== 'matching' &&
+                                    d.correctAnswers.includes(opt.key);
                                   return (
                                     <div
                                       key={opt.key}
@@ -1099,6 +1108,26 @@ export function AiTargetedQuizModal({
                                     </div>
                                   );
                                 })}
+                              </div>
+                            )}
+                            {d.type === 'matching' && d.subQuestions && d.subQuestions.length > 0 && (
+                              <div className="space-y-1 pt-0.5">
+                                {d.subQuestions.map((sq, sqIdx) => (
+                                  <div
+                                    key={sq.id || sqIdx}
+                                    className="flex items-start justify-between gap-2 px-2.5 py-1 rounded-md bg-surface border border-line-soft text-ink-2"
+                                  >
+                                    <span className="leading-relaxed">
+                                      <span className="font-mono font-semibold text-brand-text mr-1">
+                                        ({sqIdx + 1})
+                                      </span>
+                                      {sq.stem}
+                                    </span>
+                                    <span className="font-mono font-semibold text-ok-text shrink-0">
+                                      {sq.answer}
+                                    </span>
+                                  </div>
+                                ))}
                               </div>
                             )}
                             <p className="text-ink-2">

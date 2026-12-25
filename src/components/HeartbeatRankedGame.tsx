@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   Award,
@@ -6,10 +7,12 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Share2,
   Shield,
   Sparkles,
   Timer,
 } from 'lucide-react';
+import type { BattleReportPayload } from '../utils/chatRoomClient';
 import type { ActivePracticeContext, Question } from '../types/quiz';
 import type {
   CharacterCard,
@@ -59,6 +62,7 @@ interface HeartbeatRankedGameProps {
     isGameFever: boolean;
     isStrictWarning: boolean;
   }) => void;
+  onShareBattleReport?: (report: BattleReportPayload) => void;
   onExit: () => void;
 }
 
@@ -109,6 +113,7 @@ export function HeartbeatRankedGame({
   onRecordQuestionAttempt,
   onCompleteRun,
   onLiveContextChange,
+  onShareBattleReport,
   onExit,
 }: HeartbeatRankedGameProps) {
   const objectivePool = useMemo(
@@ -648,6 +653,26 @@ export function HeartbeatRankedGame({
         </div>
 
         <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          {onShareBattleReport && (
+            <button
+              type="button"
+              onClick={() =>
+                onShareBattleReport({
+                  sourceKind: 'ranked',
+                  title: '极限心跳排位赛',
+                  scoreLabel: `${score} 分`,
+                  accuracy: acc,
+                  detailLabel: `答对 ${correctCount}/${answeredCount} 题`,
+                  streak: bestCombo,
+                  rankBadge: rank.label,
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium text-brand-text bg-brand-soft border border-brand-border hover:opacity-90 rounded-lg cursor-pointer"
+            >
+              <Share2 className="w-4 h-4" aria-hidden="true" />
+              晒到自习室
+            </button>
+          )}
           <button
             type="button"
             onClick={startRanked}
@@ -675,13 +700,17 @@ export function HeartbeatRankedGame({
 
   return (
     <div className="max-w-3xl mx-auto space-y-4">
-      {/* Final-10s Full-Screen Red Edge Pulsing Vignette */}
-      {isDangerTime && !paused && (
-        <div
-          aria-hidden="true"
-          className="fixed inset-0 pointer-events-none z-20 heartbeat-edge-vignette"
-        />
-      )}
+      {/* Final-10s Full-Screen Red Edge Pulsing Vignette (portaled to body to escape zoom/transform) */}
+      {isDangerTime &&
+        !paused &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            aria-hidden="true"
+            className="fixed inset-0 pointer-events-none z-20 heartbeat-edge-vignette"
+          />,
+          document.body
+        )}
 
       {/* Live Countdown & Score HUD */}
       <div

@@ -22,9 +22,15 @@ import type {
   UserStudyState,
 } from '../types/quiz';
 import {
+  WRONG_BOOK_SORT_OPTIONS,
+  compareWrongEntries,
+  formatStemForDisplay,
   getQuestionTypeLabel,
   getWrongTimestamp,
+  isMatchingQuestion,
   matchesWrongTimeRange,
+  normalizeMatchingSubQuestions,
+  type WrongBookSortKey,
   type WrongTimeRange,
 } from '../utils/quizLogic';
 import {
@@ -41,6 +47,14 @@ interface WrongBookViewProps {
   focusMode?: boolean;
   wrongClearThreshold: number;
   onChangeWrongClearThreshold: (threshold: number) => void;
+  sortBy: WrongBookSortKey;
+  onChangeSortBy: (sort: WrongBookSortKey) => void;
+  timeFilter: WrongTimeRange;
+  onChangeTimeFilter: (range: WrongTimeRange) => void;
+  onlyWithNotes: boolean;
+  onToggleOnlyWithNotes: () => void;
+  archiveTab: 'active' | 'archived';
+  onChangeArchiveTab: (tab: 'active' | 'archived') => void;
   activeWrongQuestionId: string | null;
   onSelectWrongQuestion: (questionId: string | null) => void;
   onAskAiForWrong: (questionId: string) => void;
@@ -52,9 +66,8 @@ interface WrongBookViewProps {
   onLaunchWrongTagExam: (tagLabel: string, questionIds: string[]) => void;
   onGoPractice: () => void;
   onOpenAiTargetedQuiz?: (seed?: AiTargetedModalSeed) => void;
+  onShareNoteToChat?: (question: Question, noteContent: string) => void;
 }
-
-type ArchiveViewTab = 'active' | 'archived';
 
 function getQuestionTagLabel(q: Question): string {
   const kp = q.keyPoint?.trim();
@@ -85,6 +98,14 @@ export function WrongBookView({
   focusMode = false,
   wrongClearThreshold,
   onChangeWrongClearThreshold,
+  sortBy,
+  onChangeSortBy,
+  timeFilter,
+  onChangeTimeFilter,
+  onlyWithNotes,
+  onToggleOnlyWithNotes,
+  archiveTab,
+  onChangeArchiveTab,
   activeWrongQuestionId,
   onSelectWrongQuestion,
   onAskAiForWrong,
@@ -96,16 +117,11 @@ export function WrongBookView({
   onLaunchWrongTagExam,
   onGoPractice,
   onOpenAiTargetedQuiz,
+  onShareNoteToChat,
 }: WrongBookViewProps) {
   const notesMap = useQuestionNotesMap();
-  const [archiveTab, setArchiveTab] = useState<ArchiveViewTab>('active');
   const [chapterFilter, setChapterFilter] = useState<ChapterId | 'all'>('all');
   const [tagFilter, setTagFilter] = useState<string>('all');
-  const [timeFilter, setTimeFilter] = useState<WrongTimeRange>('all');
-  const [onlyWithNotes, setOnlyWithNotes] = useState(false);
-  const [sortBy, setSortBy] = useState<'recent' | 'wrongCount' | 'order'>(
-    'recent'
-  );
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [confirmClearAll, setConfirmClearAll] = useState(false);
 
@@ -224,15 +240,7 @@ export function WrongBookView({
       return true;
     });
 
-    return [...filtered].sort((a, b) => {
-      if (sortBy === 'wrongCount') {
-        return (b.progress.wrongCount ?? 0) - (a.progress.wrongCount ?? 0);
-      }
-      if (sortBy === 'order') {
-        return a.question.order - b.question.order;
-      }
-      return getWrongTimestamp(b.progress) - getWrongTimestamp(a.progress);
-    });
+    return [...filtered].sort((a, b) => compareWrongEntries(a, b, sortBy));
   }, [
     baseBucket,
     chapterFilter,
@@ -326,7 +334,9 @@ export function WrongBookView({
           <p className="text-xs sm:text-sm text-ink-3 mt-1 tabular-nums">
             自动收录刷题与模拟考中做错的题目，当前待攻克 {totalActiveCount} 题
             {totalArchivedCount > 0 ? ` · 已归档 ${totalArchivedCount} 题` : ''}
-            {` · 全部模式下做对 ${wrongClearThreshold} 次自动移出`}
+            {wrongClearThreshold <= 0
+              ? ' · 仅手动移除（永不自动移出）'
+              : ` · 全部模式下做对 ${wrongClearThreshold} 次自动移出`}
           </p>
         </div>
 
@@ -334,7 +344,7 @@ export function WrongBookView({
           {/* Group 1: Rule Config + AI Targeted Quiz */}
           <label
             htmlFor="wrong-clear-threshold"
-            title="在刷题、模拟考及挑战赛等全部模式下累计做对指定次数后自动移出错题本"
+            title="在刷题、模拟考及挑战赛等全部模式下累计做对指定次数后自动移出错题本；设为「仅手动移除」则永不自动移出"
             className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium text-ink-2 bg-surface border border-line rounded-lg shrink-0"
           >
             <span className="whitespace-nowrap">做对移出</span>
@@ -346,6 +356,9 @@ export function WrongBookView({
               }
               className="bg-transparent font-semibold text-brand-text focus:outline-none cursor-pointer tabular-nums"
             >
+              <option value={0} className="bg-surface text-ink">
+                仅手动移除（不自动移出）
+              </option>
               {[1, 2, 3, 4, 5].map((n) => (
                 <option key={n} value={n} className="bg-surface text-ink">
                   {n} 次{n === 3 ? '（默认）' : ''}
@@ -460,7 +473,7 @@ export function WrongBookView({
                     type="button"
                     role="tab"
                     aria-selected={archiveTab === 'active'}
-                    onClick={() => setArchiveTab('active')}
+                    onClick={() => onChangeArchiveTab('active')}
                     className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer tabular-nums ${
                       archiveTab === 'active'
                         ? 'bg-surface text-brand-text shadow-xs font-semibold'
@@ -473,7 +486,7 @@ export function WrongBookView({
                     type="button"
                     role="tab"
                     aria-selected={archiveTab === 'archived'}
-                    onClick={() => setArchiveTab('archived')}
+                    onClick={() => onChangeArchiveTab('archived')}
                     className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer tabular-nums ${
                       archiveTab === 'archived'
                         ? 'bg-surface text-brand-text shadow-xs font-semibold'
@@ -506,7 +519,7 @@ export function WrongBookView({
                     <button
                       key={tf.id}
                       type="button"
-                      onClick={() => setTimeFilter(tf.id)}
+                      onClick={() => onChangeTimeFilter(tf.id)}
                       className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                         timeFilter === tf.id
                           ? 'bg-surface text-ink shadow-xs font-semibold'
@@ -525,7 +538,7 @@ export function WrongBookView({
                   type="button"
                   role="switch"
                   aria-checked={onlyWithNotes}
-                  onClick={() => setOnlyWithNotes((v) => !v)}
+                  onClick={onToggleOnlyWithNotes}
                   className={`inline-flex items-center gap-1.5 h-9 px-2.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
                     onlyWithNotes
                       ? 'bg-brand-soft border-brand-border text-brand-text font-semibold'
@@ -567,17 +580,11 @@ export function WrongBookView({
                   aria-label="错题排序方式"
                   className="inline-flex items-center gap-1 p-1 bg-subtle rounded-lg"
                 >
-                  {(
-                    [
-                      { id: 'recent', label: '最近出错' },
-                      { id: 'wrongCount', label: '出错最多' },
-                      { id: 'order', label: '按题号' },
-                    ] as const
-                  ).map((s) => (
+                  {WRONG_BOOK_SORT_OPTIONS.map((s) => (
                     <button
                       key={s.id}
                       type="button"
-                      onClick={() => setSortBy(s.id)}
+                      onClick={() => onChangeSortBy(s.id)}
                       className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                         sortBy === s.id
                           ? 'bg-surface text-ink shadow-xs font-semibold'
@@ -677,8 +684,10 @@ export function WrongBookView({
                   onClick={() => {
                     setChapterFilter('all');
                     setTagFilter('all');
-                    setTimeFilter('all');
-                    setOnlyWithNotes(false);
+                    onChangeTimeFilter('all');
+                    if (onlyWithNotes) {
+                      onToggleOnlyWithNotes();
+                    }
                   }}
                   className="px-3.5 py-1.5 text-xs font-medium text-brand-text bg-brand-soft border border-brand-border rounded-lg cursor-pointer"
                 >
@@ -758,14 +767,21 @@ export function WrongBookView({
                               <span aria-hidden="true">·</span>
                               <span
                                 className={
-                                  (progress.wrongClearStreak ?? 0) > 0
+                                  wrongClearThreshold <= 0
+                                    ? 'text-ink-3'
+                                    : (progress.wrongClearStreak ?? 0) > 0
                                     ? 'text-ok-text font-medium'
                                     : 'text-ink-3'
                                 }
-                                title="跨刷题、模拟考与挑战赛全部模式累计"
+                                title={
+                                  wrongClearThreshold <= 0
+                                    ? '当前规则：仅手动移除，答对不会自动移出错题本'
+                                    : '跨刷题、模拟考与挑战赛全部模式累计'
+                                }
                               >
-                                已对 {progress.wrongClearStreak ?? 0}/
-                                {wrongClearThreshold} 次
+                                {wrongClearThreshold <= 0
+                                  ? '仅手动移除'
+                                  : `已对 ${progress.wrongClearStreak ?? 0}/${wrongClearThreshold} 次`}
                               </span>
                               <span aria-hidden="true">·</span>
                               <span>{formatWrongTimeBadge(wrongTs)}</span>
@@ -778,6 +794,10 @@ export function WrongBookView({
                                         ? `上次填 ${progress.lastSelected
                                             .map((v) => v.trim() || '未填')
                                             .join('；')}`
+                                        : isMatchingQuestion(question.type)
+                                        ? `上次配伍 ${progress.lastSelected
+                                            .map((v, idx) => `${idx + 1}.${v.trim() || '未选'}`)
+                                            .join(' ')}`
                                         : `上次选 ${progress.lastSelected.join(', ')}`}
                                     </span>
                                   </>
@@ -812,11 +832,11 @@ export function WrongBookView({
                           </div>
 
                           {/* Question Stem */}
-                          <h3 className="text-[15px] sm:text-base font-semibold text-ink leading-relaxed whitespace-pre-line">
-                            {question.order}. {question.stem}
+                          <h3 className="text-[15px] sm:text-base font-semibold text-ink leading-relaxed whitespace-pre-line break-words [text-wrap:normal]">
+                            {question.order}. {formatStemForDisplay(question.stem, question.type)}
                           </h3>
 
-                          {question.options && (
+                          {!isMatchingQuestion(question.type) && question.options && (
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm">
                               {question.options.map((opt) => {
                                 const isAns = question.correctAnswers.includes(
@@ -843,6 +863,66 @@ export function WrongBookView({
                                   </div>
                                 );
                               })}
+                            </div>
+                          )}
+
+                          {isMatchingQuestion(question.type) && (
+                            <div className="space-y-2.5 text-sm">
+                              {question.options && question.options.length > 0 && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                  {question.options.map((opt) => (
+                                    <div
+                                      key={opt.key}
+                                      className="px-3 py-1.5 rounded-lg bg-elevated border border-line-soft text-ink-2 text-xs sm:text-sm"
+                                    >
+                                      <span className="font-mono font-semibold text-brand-text mr-1.5">
+                                        {opt.key}.
+                                      </span>
+                                      {opt.text}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                              <div className="space-y-1.5">
+                                {normalizeMatchingSubQuestions(question).map(
+                                  (sq, subIdx) => {
+                                    const picked = (
+                                      progress.lastSelected?.[subIdx] ?? ''
+                                    )
+                                      .trim()
+                                      .toUpperCase();
+                                    const isSubOk =
+                                      picked && picked === sq.answer.toUpperCase();
+                                    return (
+                                      <div
+                                        key={sq.id}
+                                        className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs sm:text-sm ${
+                                          picked && !isSubOk
+                                            ? 'bg-err-bg/60 border-err-border text-ink'
+                                            : 'bg-elevated border-line-soft text-ink'
+                                        }`}
+                                      >
+                                        <span>
+                                          <span className="font-mono font-semibold text-brand-text mr-1">
+                                            ({subIdx + 1})
+                                          </span>
+                                          {sq.stem}
+                                        </span>
+                                        <span className="font-mono text-xs shrink-0">
+                                          {picked && !isSubOk && (
+                                            <span className="text-err-text mr-2">
+                                              错选 {picked}
+                                            </span>
+                                          )}
+                                          <span className="font-semibold text-ok-text">
+                                            正解 {sq.answer}
+                                          </span>
+                                        </span>
+                                      </div>
+                                    );
+                                  }
+                                )}
+                              </div>
                             </div>
                           )}
 
@@ -898,6 +978,11 @@ export function WrongBookView({
                                 bankId={bankId}
                                 questionId={question.id}
                                 variant="compact"
+                                onShareNoteToChat={
+                                  onShareNoteToChat
+                                    ? (content) => onShareNoteToChat(question, content)
+                                    : undefined
+                                }
                               />
                             </div>
                           )}

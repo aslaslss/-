@@ -1,4 +1,11 @@
-import { type TouchEvent, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type MouseEvent as ReactMouseEvent,
+  type TouchEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   Activity,
   Check,
@@ -7,12 +14,14 @@ import {
   ClipboardCheck,
   Clock,
   ScrollText,
+  Share2,
   Sparkles,
   Swords,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import type { BattleReportPayload } from '../utils/chatRoomClient';
 import type {
   ActivePracticeContext,
   AiTargetedModalSeed,
@@ -29,12 +38,15 @@ import type {
 } from '../types/companion';
 import {
   formatDuration,
+  formatStemForDisplay,
   getQuestionTypeLabel,
   gradeQuestion,
   isAutoGradableQuestion,
   isFillBlankQuestion,
+  isMatchingQuestion,
   isSubjectiveQuestion,
   normalizeFillBlankAnswers,
+  normalizeMatchingSubQuestions,
   resolveSwipeDirection,
   selectMockExamQuestions,
 } from '../utils/quizLogic';
@@ -62,6 +74,10 @@ import {
   subscribeSoundSettings,
   toggleSoundMuted,
 } from '../utils/soundEngine';
+import {
+  loadMockExamViewPrefs,
+  saveMockExamViewPrefs,
+} from '../utils/storage';
 
 type ExamHubMode = 'standard' | 'rogue' | 'paper' | 'ranked';
 
@@ -113,6 +129,7 @@ interface MockExamViewProps {
     }>,
     meta?: { isWrongQueue?: boolean; isAiTempExam?: boolean }
   ) => void;
+  onShareBattleReport?: (report: BattleReportPayload) => void;
   onExit: () => void;
 }
 
@@ -151,6 +168,7 @@ export function MockExamView({
   onCompleteRankedRun,
   onLiveGameContextChange,
   onFinishExam,
+  onShareBattleReport,
   onExit,
 }: MockExamViewProps) {
   const [soundEnabled, setSoundEnabled] = useState<boolean>(
@@ -160,9 +178,41 @@ export function MockExamView({
   useEffect(() => {
     return subscribeSoundSettings((s) => setSoundEnabled(s.enabled));
   }, []);
-  const [hubMode, setHubMode] = useState<ExamHubMode>('standard');
+  const validChapterIds = useMemo(
+    () => new Set(chapters.map((c) => c.id)),
+    [chapters]
+  );
+  const initialMockPrefs = useMemo(
+    () => loadMockExamViewPrefs(bankId, validChapterIds),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bankId]
+  );
+  const [hubMode, setHubMode] = useState<ExamHubMode>(() =>
+    focusMode ? 'standard' : initialMockPrefs.hubMode
+  );
   const [phase, setPhase] = useState<ExamPhase>('setup');
-  const [scope, setScope] = useState<'quick15' | 'all43' | ChapterId>('quick15');
+  const [scope, setScope] = useState<'quick15' | 'all43' | ChapterId>(
+    initialMockPrefs.scope
+  );
+  const scopeLoadedForBankRef = useRef(bankId);
+
+  useEffect(() => {
+    if (scopeLoadedForBankRef.current !== bankId) {
+      const next = loadMockExamViewPrefs(bankId, validChapterIds);
+      scopeLoadedForBankRef.current = bankId;
+      setScope(next.scope);
+      return;
+    }
+    if (
+      scope !== 'quick15' &&
+      scope !== 'all43' &&
+      !validChapterIds.has(scope)
+    ) {
+      setScope('quick15');
+      return;
+    }
+    saveMockExamViewPrefs(bankId, { scope });
+  }, [bankId, scope, validChapterIds]);
   const [examQuestions, setExamQuestions] = useState<Question[]>([]);
   const [examTitle, setExamTitle] = useState('');
   const [isWrongQueueRun, setIsWrongQueueRun] = useState(false);
@@ -181,6 +231,7 @@ export function MockExamView({
     return loaded && loaded.data.questionIds?.length > 0 ? loaded.data : null;
   });
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const swipeClickBlockedUntilRef = useRef<number>(0);
   const latestExamDraftRef = useRef<StandardExamDraft | null>(null);
   const lastConsumedQueueNonceRef = useRef<number | null>(null);
   const examCardRef = useRef<HTMLElement | null>(null);
@@ -190,8 +241,8 @@ export function MockExamView({
       const el = examCardRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
-      if (force || rect.top < 0 || rect.top > window.innerHeight * 0.45) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (force || rect.top < 0) {
+        el.scrollIntoView({ behavior: 'auto', block: 'start' });
       }
     });
   };
@@ -334,6 +385,9 @@ export function MockExamView({
     if (next === hubMode) return;
     onActiveExamQuestionChange(null);
     setHubMode(next);
+    if (!focusMode) {
+      saveMockExamViewPrefs(bankId, { hubMode: next });
+    }
   };
 
   const startExam = () => {
@@ -428,15 +482,41 @@ export function MockExamView({
     });
   };
 
-  const isAnswerFilled = (val?: string[]) =>
-    Boolean(val && val.some((v) => v.trim().length > 0));
+  const handleSelectMatchingAnswer = (
+    q: Question,
+    subIdx: number,
+    optionKey: string
+  ) => {
+    const subCount = normalizeMatchingSubQuestions(q).length;
+    setAnswers((prev) => {
+      const curr = prev[q.id] ?? [];
+      const next = Array.from(
+        { length: Math.max(subCount, curr.length, subIdx + 1) },
+        (_, i) => (i === subIdx ? optionKey : curr[i] ?? '')
+      );
+      return { ...prev, [q.id]: next };
+    });
+  };
+
+  const isAnswerFilled = (val?: string[], q?: Question) => {
+    if (!val || val.length === 0) return false;
+    if (q && isMatchingQuestion(q.type)) {
+      const subCount = normalizeMatchingSubQuestions(q).length;
+      if (subCount > 0) {
+        return Array.from({ length: subCount }, (_, i) => val[i] ?? '').every(
+          (v) => v.trim().length > 0
+        );
+      }
+    }
+    return val.some((v) => v.trim().length > 0);
+  };
 
   // Sync remaining exam question count to FocusTopBar
   useEffect(() => {
     if (!onRemainingCountChange) return;
     if (hubMode === 'standard' && phase === 'running') {
       const remaining = examQuestions.filter(
-        (item) => !isAnswerFilled(answers[item.id])
+        (item) => !isAnswerFilled(answers[item.id], item)
       ).length;
       onRemainingCountChange(remaining);
     }
@@ -484,8 +564,13 @@ export function MockExamView({
   };
 
   const handleExamTouchStart = (e: TouchEvent<HTMLElement>) => {
-    const tag = (e.target as HTMLElement)?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('input, textarea, select')) {
+      touchStartRef.current = null;
+      return;
+    }
+    const interactive = target?.closest('button, a, [role="button"]');
+    if (interactive && !interactive.hasAttribute('data-exam-option')) {
       touchStartRef.current = null;
       return;
     }
@@ -499,10 +584,32 @@ export function MockExamView({
     const t = e.changedTouches[0];
     if (!start || !t) return;
     const dir = resolveSwipeDirection(t.clientX - start.x, t.clientY - start.y);
+    if (!dir) return;
+    swipeClickBlockedUntilRef.current = Date.now() + 150;
+    if (e.cancelable) {
+      e.preventDefault();
+    }
     if (dir === 'next' && currentIndex < examQuestions.length - 1) {
       setCurrentIndex((i) => i + 1);
+      scrollExamCardIfNeeded(false);
     } else if (dir === 'prev' && currentIndex > 0) {
       setCurrentIndex((i) => i - 1);
+      scrollExamCardIfNeeded(false);
+    }
+  };
+
+  const handleExamTouchCancel = () => {
+    touchStartRef.current = null;
+  };
+
+  const handleExamClickCapture = (e: ReactMouseEvent<HTMLElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest?.('[data-exam-nav="true"]')) {
+      return;
+    }
+    if (Date.now() < swipeClickBlockedUntilRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
     }
   };
 
@@ -595,6 +702,7 @@ export function MockExamView({
           onRecordQuestionAttempt={onRecordGameAttempt}
           onCompleteRun={onCompleteRogueRun}
           onLiveContextChange={onLiveGameContextChange}
+          onShareBattleReport={onShareBattleReport}
           onExit={onExit}
         />
       </div>
@@ -616,6 +724,7 @@ export function MockExamView({
           onRecordQuestionAttempt={onRecordGameAttempt}
           onCompleteRun={onCompletePaperRun}
           onLiveContextChange={onLiveGameContextChange}
+          onShareBattleReport={onShareBattleReport}
           onExit={onExit}
         />
       </div>
@@ -637,6 +746,7 @@ export function MockExamView({
           onRecordQuestionAttempt={onRecordGameAttempt}
           onCompleteRun={onCompleteRankedRun}
           onLiveContextChange={onLiveGameContextChange}
+          onShareBattleReport={onShareBattleReport}
           onExit={onExit}
         />
       </div>
@@ -714,10 +824,10 @@ export function MockExamView({
         {objectiveCount === 0 ? (
           <div className="p-6 rounded-xl bg-elevated border border-line text-center space-y-3">
             <p className="text-sm font-semibold text-ink">
-              当前题库暂无可自动评分题（单选 / 多选 / 填空）
+              当前题库暂无可自动评分题（单选 / 多选 / 配伍 / 填空）
             </p>
             <p className="text-xs text-ink-3">
-              可使用「AI 靶向出题」围绕当前题库考点即时命制单选/多选模拟卷开考，或返回「刷题练习」练习主观题。
+              可使用「AI 靶向出题」围绕当前题库考点即时命制单选/多选/配伍模拟卷开考，或返回「刷题练习」练习主观题。
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
               {onOpenAiTargetedQuiz && (
@@ -781,7 +891,7 @@ export function MockExamView({
                   全套综合模拟（全部 {objectiveCount} 题）
                 </div>
                 <div className="text-xs text-ink-3 mt-1">
-                  覆盖全部单选、多选与填空题，全面检验考前掌握度
+                  覆盖全部单选、多选、配伍与填空题，全面检验考前掌握度
                 </div>
               </button>
 
@@ -840,7 +950,7 @@ export function MockExamView({
   if (phase === 'running') {
     const q = examQuestions[currentIndex];
     const answeredCount = examQuestions.filter((item) =>
-      isAnswerFilled(answers[item.id])
+      isAnswerFilled(answers[item.id], item)
     ).length;
 
     return (
@@ -873,6 +983,8 @@ export function MockExamView({
             ref={examCardRef}
             onTouchStart={handleExamTouchStart}
             onTouchEnd={handleExamTouchEnd}
+            onTouchCancel={handleExamTouchCancel}
+            onClickCapture={handleExamClickCapture}
             className="scroll-mt-3 lg:col-span-8 bg-surface border border-line rounded-xl p-6 sm:p-8 space-y-6 touch-pan-y"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3 tabular-nums pb-4 border-b border-line-soft">
@@ -899,11 +1011,17 @@ export function MockExamView({
               )}
             </div>
 
-            <h2 className="text-lg font-semibold text-ink leading-relaxed whitespace-pre-line">
-              {currentIndex + 1}. {q.stem}
+            <h2
+              style={{
+                fontSize: 'var(--quiz-stem-size, 17px)',
+                lineHeight: 1.6,
+              }}
+              className="font-semibold text-ink whitespace-pre-line break-words [text-wrap:normal]"
+            >
+              {currentIndex + 1}. {formatStemForDisplay(q.stem, q.type)}
             </h2>
 
-            {q.options && (
+            {!isMatchingQuestion(q.type) && q.options && (
               <div className="space-y-3">
                 {q.options.map((opt) => {
                   const selected = (answers[q.id] ?? []).includes(opt.key);
@@ -911,6 +1029,7 @@ export function MockExamView({
                     <button
                       key={opt.key}
                       type="button"
+                      data-exam-option="true"
                       onClick={() => handleToggleAnswer(q, opt.key)}
                       aria-pressed={selected}
                       className={`w-full min-h-[52px] px-4 py-3.5 text-left border rounded-xl transition-colors flex items-start gap-3.5 cursor-pointer touch-pan-y select-none active:bg-brand-soft/60 active:border-brand ${
@@ -928,12 +1047,98 @@ export function MockExamView({
                       >
                         {opt.key}
                       </span>
-                      <span className="text-[15px] leading-relaxed pt-0.5">
+                      <span
+                        style={{
+                          fontSize: 'var(--quiz-option-size, 15px)',
+                          lineHeight: 1.55,
+                        }}
+                        className="pt-0.5 break-words"
+                      >
                         {opt.text}
                       </span>
                     </button>
                   );
                 })}
+              </div>
+            )}
+
+            {isMatchingQuestion(q.type) && q.options && (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-brand-border/60 bg-elevated p-3.5 space-y-2">
+                  <p className="text-xs font-semibold text-brand-text">
+                    共用备选答案（每个选项可重复选用或不被选用）
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm">
+                    {q.options.map((opt) => (
+                      <div
+                        key={opt.key}
+                        className="flex items-start gap-2 px-3 py-2 rounded-lg bg-surface border border-line-soft text-ink"
+                      >
+                        <span className="font-mono font-bold text-brand-text shrink-0">
+                          {opt.key}.
+                        </span>
+                        <span
+                          style={{
+                            fontSize: 'var(--quiz-option-size, 15px)',
+                            lineHeight: 1.55,
+                          }}
+                          className="break-words"
+                        >
+                          {opt.text}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  {normalizeMatchingSubQuestions(q).map((sq, subIdx) => {
+                    const picked = ((answers[q.id] ?? [])[subIdx] ?? '')
+                      .trim()
+                      .toUpperCase();
+                    return (
+                      <div
+                        key={sq.id}
+                        className="rounded-xl border border-line bg-surface p-3.5 space-y-2.5"
+                      >
+                        <p
+                          style={{
+                            fontSize: 'var(--quiz-stem-size, 17px)',
+                            lineHeight: 1.6,
+                          }}
+                          className="font-medium text-ink break-words"
+                        >
+                          <span className="font-mono font-bold text-brand-text mr-1.5">
+                            ({subIdx + 1})
+                          </span>
+                          {sq.stem}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {q.options!.map((opt) => {
+                            const active = picked === opt.key;
+                            return (
+                              <button
+                                key={opt.key}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() =>
+                                  handleSelectMatchingAnswer(q, subIdx, opt.key)
+                                }
+                                className={`min-w-[40px] h-9 px-3 rounded-lg border font-mono text-xs sm:text-sm transition-colors cursor-pointer ${
+                                  active
+                                    ? 'border-brand bg-brand text-white font-bold'
+                                    : 'border-line bg-elevated text-ink-2 hover:border-brand hover:text-ink'
+                                }`}
+                              >
+                                {opt.key}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
@@ -1033,6 +1238,7 @@ export function MockExamView({
             <div className="pt-4 border-t border-line-soft flex items-center justify-between">
               <button
                 type="button"
+                data-exam-nav="true"
                 disabled={currentIndex === 0}
                 onClick={() => {
                   setCurrentIndex((i) => i - 1);
@@ -1047,6 +1253,7 @@ export function MockExamView({
               {currentIndex < examQuestions.length - 1 ? (
                 <button
                   type="button"
+                  data-exam-nav="true"
                   onClick={() => {
                     setCurrentIndex((i) => i + 1);
                     scrollExamCardIfNeeded(false);
@@ -1059,6 +1266,7 @@ export function MockExamView({
               ) : (
                 <button
                   type="button"
+                  data-exam-nav="true"
                   onClick={handleSubmitExam}
                   className="px-5 py-2 text-sm font-medium text-white bg-ok-solid hover:opacity-90 rounded-lg cursor-pointer"
                 >
@@ -1072,7 +1280,7 @@ export function MockExamView({
             <h2 className="text-sm font-semibold text-ink">测验答题卡</h2>
             <div className="grid grid-cols-5 gap-2">
               {examQuestions.map((item, idx) => {
-                const isAnswered = isAnswerFilled(answers[item.id]);
+                const isAnswered = isAnswerFilled(answers[item.id], item);
                 const isCurr = idx === currentIndex;
                 return (
                   <button
@@ -1125,6 +1333,26 @@ export function MockExamView({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          {onShareBattleReport && (
+            <button
+              type="button"
+              onClick={() =>
+                onShareBattleReport({
+                  sourceKind: 'mock_exam',
+                  title: examTitle || '模拟测验',
+                  scoreLabel: `${scorePct} 分`,
+                  accuracy: scorePct,
+                  detailLabel: `答对 ${correctTotal}/${gradedResults.length} 题 · 用时 ${formatDuration(elapsedSec)}`,
+                  streak: 0,
+                  rankBadge: scorePct >= 90 ? '优秀' : scorePct >= 60 ? '合格' : '再战',
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-brand-text bg-brand-soft border border-brand-border hover:opacity-90 rounded-lg cursor-pointer"
+            >
+              <Share2 className="w-4 h-4" aria-hidden="true" />
+              晒到自习室
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setPhase('setup')}
@@ -1161,6 +1389,14 @@ export function MockExamView({
                     <X className="w-4 h-4" aria-hidden="true" />
                     {isSubjectiveQuestion(item.question.type)
                       ? '未掌握（主观自评）'
+                      : isMatchingQuestion(item.question.type)
+                      ? `错误（你的配伍：${
+                          item.selectedKeys.some((v) => v.trim().length > 0)
+                            ? item.selectedKeys
+                                .map((v, i) => `${i + 1}.${v.trim() || '未选'}`)
+                                .join(' ')
+                            : '未作答'
+                        }）`
                       : isFillBlankQuestion(item.question.type)
                       ? `错误（你的作答：${
                           item.selectedKeys.some((v) => v.trim().length > 0)
@@ -1207,8 +1443,8 @@ export function MockExamView({
               </div>
             </div>
 
-            <h3 className="text-base font-semibold text-ink">
-              {idx + 1}. {item.question.stem}
+            <h3 className="text-base font-semibold text-ink whitespace-pre-line break-words [text-wrap:normal]">
+              {idx + 1}. {formatStemForDisplay(item.question.stem, item.question.type)}
             </h3>
 
             <div className="p-4 bg-elevated border border-line rounded-lg text-sm space-y-1.5">

@@ -93,6 +93,8 @@ export interface Live2DPetCanvasProps {
   widthPx: number;
   heightPx: number;
   trackGaze?: boolean;
+  /** When true, stops the Pixi ticker & gaze tracking without destroying the WebGL model */
+  paused?: boolean;
   reloadNonce?: number;
   hideBuiltinLoader?: boolean;
   moodAnchorEditMode?: boolean;
@@ -1099,6 +1101,7 @@ export function Live2DPetCanvas({
   widthPx,
   heightPx,
   trackGaze = true,
+  paused = false,
   reloadNonce = 0,
   hideBuiltinLoader = false,
   moodAnchorEditMode = false,
@@ -1315,6 +1318,7 @@ export function Live2DPetCanvas({
     scrubProgress,
     scrubPaused,
     manualPose,
+    paused,
   });
   livePropsRef.current.theme = theme;
   livePropsRef.current.isFever = isFever;
@@ -1324,6 +1328,24 @@ export function Live2DPetCanvas({
   livePropsRef.current.scrubProgress = scrubProgress;
   livePropsRef.current.scrubPaused = scrubPaused;
   livePropsRef.current.manualPose = manualPose;
+  livePropsRef.current.paused = paused;
+
+  // Pause/resume Pixi ticker cleanly without unloading WebGL textures
+  useEffect(() => {
+    const app = appRef.current;
+    if (!app) return;
+    try {
+      if (paused) {
+        if (app.ticker.started) {
+          app.ticker.stop();
+        }
+      } else if (!app.ticker.started) {
+        app.ticker.start();
+      }
+    } catch {
+      // Ignore during teardown
+    }
+  }, [paused]);
 
   // Shared real-time procedural parameter + grounded container kinematics driver state
   const driverRef = useRef({
@@ -1761,6 +1783,7 @@ export function Live2DPetCanvas({
     }, LOAD_TIMEOUT_MS);
 
     const updateGazeFromClientXY = (clientX: number, clientY: number) => {
+      if (livePropsRef.current.paused) return;
       if (!app?.view) return;
       const rect = app.view.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
@@ -1910,7 +1933,11 @@ export function Live2DPetCanvas({
         }
         app = pixiApp;
         appRef.current = pixiApp;
-        pixiApp.ticker.start();
+        if (!livePropsRef.current.paused) {
+          pixiApp.ticker.start();
+        } else {
+          pixiApp.ticker.stop();
+        }
         pixiApp.view.style.width = '100%';
         pixiApp.view.style.height = '100%';
         pixiApp.view.style.display = 'block';
@@ -1954,7 +1981,7 @@ export function Live2DPetCanvas({
             triggerWebglSelfHeal();
             return;
           }
-          if (!activeApp.ticker.started) {
+          if (!livePropsRef.current.paused && !activeApp.ticker.started) {
             activeApp.ticker.start();
           }
         };

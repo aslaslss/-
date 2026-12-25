@@ -317,6 +317,38 @@ export function replaceAllQuestionNotes(incomingRaw: unknown): QuestionNotesMap 
   return sanitized;
 }
 
+/**
+ * Copies every question note belonging to sourceBankId into targetBankId
+ * (preserving content, updatedAt, pinnedCount, and pinnedHashes) and notifies listeners.
+ */
+export function cloneBankQuestionNotes(
+  sourceBankId: string,
+  targetBankId: string
+): number {
+  const src = sourceBankId.trim();
+  const dst = targetBankId.trim();
+  if (!src || !dst || src === dst) return 0;
+
+  const all = loadAllQuestionNotes();
+  let copied = 0;
+
+  for (const rec of Object.values(all)) {
+    if (rec.bankId !== src) continue;
+    const nextKey = makeQuestionNoteKey(dst, rec.questionId);
+    all[nextKey] = {
+      ...rec,
+      bankId: dst,
+      ...(rec.pinnedHashes ? { pinnedHashes: [...rec.pinnedHashes] } : {}),
+    };
+    copied += 1;
+  }
+
+  if (copied > 0) {
+    writeAllQuestionNotes(all);
+  }
+  return copied;
+}
+
 export function formatNoteUpdatedAt(ts: number): string {
   if (!ts || !Number.isFinite(ts)) return '';
   const d = new Date(ts);

@@ -115,6 +115,7 @@ import {
   MAX_MASCOT_SCALE,
   MIN_MASCOT_SCALE,
 } from '../utils/storage';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 import {
   PREBUILT_PAPER_SPRITES,
   composeFullSpritePrompt,
@@ -277,6 +278,7 @@ export function CharacterManagerModal({
   onTestMascotReaction,
 }: CharacterManagerModalProps) {
   const [editor, setEditor] = useState<EditorDraft | null>(null);
+  useBodyScrollLock(open);
   const [activeEditorTab, setActiveEditorTab] = useState<'basic' | 'motion'>(
     'basic'
   );
@@ -2252,9 +2254,9 @@ export function CharacterManagerModal({
       const greetingCount = bundle.card.greetings?.length ?? 1;
       const sourceLabel =
         bundle.sourceFormat === 'sillytavern-png'
-          ? 'SillyTavern PNG 角色卡'
+          ? 'PNG 角色卡'
           : bundle.sourceFormat === 'sillytavern-json'
-          ? 'SillyTavern JSON 角色卡'
+          ? '标准 JSON 角色卡'
           : '角色卡 JSON';
       const detailParts: string[] = [];
       if (greetingCount > 1) detailParts.push(`${greetingCount} 条开场白`);
@@ -2275,7 +2277,7 @@ export function CharacterManagerModal({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-5 bg-black/55 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-5 bg-black/55 backdrop-blur-[2px] touch-none"
       role="dialog"
       aria-modal="true"
       aria-label="伴学角色卡管理"
@@ -2288,7 +2290,7 @@ export function CharacterManagerModal({
         } max-h-[92dvh] bg-surface border border-line rounded-2xl shadow-2xl flex flex-col overflow-hidden text-ink transition-[max-width] duration-200`}
       >
         {/* Header */}
-        <header className="px-4 sm:px-6 py-3.5 border-b border-line flex items-center justify-between gap-3 bg-surface shrink-0">
+        <header className="px-4 sm:px-6 py-3.5 border-b border-line flex items-center justify-between gap-3 bg-surface shrink-0 touch-none">
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-bold text-ink truncate">
               {editor
@@ -2386,7 +2388,7 @@ export function CharacterManagerModal({
         {editor ? (
           activeEditorTab === 'basic' ? (
             /* ================= TAB 1: 基础信息 (Ultra-Slim) ================= */
-            <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4 text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-4 sm:px-6 py-4 space-y-4 text-xs">
               {/* Avatar + Name/Title Row */}
               <div className="flex flex-col sm:flex-row items-start gap-4">
                 <div className="flex flex-col items-center gap-2 shrink-0">
@@ -2874,7 +2876,7 @@ export function CharacterManagerModal({
                       多开场白（Alternate Greetings · 聊天欢迎卡支持左右切换）
                     </span>
                     <span className="text-[11px] text-ink-3">
-                      支持像 SillyTavern 一样编写多套开场白（可用 *动作* 描写）；第 1 条为主开场白
+                      支持编写多套开场白（可用 *动作* 描写）；第 1 条为主开场白
                     </span>
                   </div>
                   <button
@@ -3001,9 +3003,9 @@ export function CharacterManagerModal({
               {/* Character Card Import / Export Row (.json / SillyTavern .png) */}
               <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-elevated border border-line">
                 <div className="min-w-0">
-                  <p className="font-semibold text-ink">角色卡导入 / 导出（支持酒馆 .json / .png）</p>
+                  <p className="font-semibold text-ink">角色卡导入 / 导出（支持通用 .json / .png 角色卡）</p>
                   <p className="text-[11px] text-ink-3">
-                    导出当前角色 JSON，或导入原生卡、SillyTavern V1/V2 JSON 及嵌入 chara 元数据的 .png 角色卡
+                    导出当前角色 JSON，或导入原生卡、通用 V1/V2 JSON 及嵌入 chara 元数据的 .png 角色卡
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -3283,7 +3285,7 @@ export function CharacterManagerModal({
             </div>
           ) : (
             /* ================= TAB 2: 动作实验室 (Desktop Sticky Preview Left + Right Config & Motion Workshop) ================= */
-            <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-4 text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-4 sm:px-6 py-4 text-xs">
             {previewCard && (() => {
               const isEditingFrog = isMilkFrogCharacter(previewCard);
               const effectivePreviewMode: MascotViewMode =
@@ -5511,7 +5513,7 @@ export function CharacterManagerModal({
             </div>
 
             {/* Character Cards List */}
-            <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-3">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-4 sm:px-6 py-4 space-y-3">
               {characters.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-line bg-elevated p-6 sm:p-8 text-center space-y-4">
                   <div className="w-12 h-12 rounded-2xl bg-brand-soft border border-brand-border mx-auto flex items-center justify-center">

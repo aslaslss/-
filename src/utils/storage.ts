@@ -1,9 +1,13 @@
 import type {
   AiProviderConfig,
   BuiltinGeminiModel,
+  ChapterId,
   ChatMessage,
   OrbPosition,
+  PracticeLayoutMode,
   QuestionBank,
+  QuestionType,
+  SiteFreeGeminiModel,
   UiTheme,
   UserPreferences,
   UserStudyState,
@@ -13,7 +17,22 @@ import {
   CLINICAL_CHAPTERS,
   CLINICAL_QUESTIONS,
 } from '../data/clinicalMedicine';
-import { EMPTY_STUDY_STATE } from './quizLogic';
+import {
+  CLINICAL_PHARMA_CHAPTERS,
+  CLINICAL_PHARMA_QUESTIONS,
+} from '../data/clinicalPharmacotherapy';
+import {
+  PPT_QUIZ_CHAPTERS,
+  PPT_QUIZ_QUESTIONS,
+} from '../data/pptQuizBank';
+import {
+  DEFAULT_WRONG_SORT_BY,
+  EMPTY_STUDY_STATE,
+  normalizeWrongArchiveTab,
+  normalizeWrongSortBy,
+  normalizeWrongTimeRange,
+  type WrongTopicHeatmapRange,
+} from './quizLogic';
 
 const LEGACY_STUDY_KEY = 'medstats_study_state_v1';
 const LEGACY_MIGRATED_FLAG = 'medstats_study_migrated_v2';
@@ -27,12 +46,17 @@ const AI_SESSION_KEY = 'medstats_ai_custom_key_session_v1';
 export const GEMINI_MANUAL_API_KEY_KEY = 'gemini_manual_api_key_v1';
 const SHOW_COMBO_ANIMATION_KEY = 'show_combo_animation_v1';
 const SHOW_AFFINITY_TOAST_KEY = 'show_affinity_gain_toast_v1';
+export const UI_FILTERS_KEY = 'medstats_ui_filters_v1';
 
+/** @deprecated Retired built-in bank ID kept only for legacy storage key compatibility */
 export const BUILTIN_BANK_ID = 'builtin-medstats';
 export const BUILTIN_CLINICAL_BANK_ID = 'builtin-clinical-med';
+export const BUILTIN_PHARMA_BANK_ID = 'builtin-clinical-pharma';
+export const BUILTIN_PPT_BANK_ID = 'builtin-ppt-quiz';
 export const BUILTIN_BANK_IDS: readonly string[] = [
   BUILTIN_CLINICAL_BANK_ID,
-  BUILTIN_BANK_ID,
+  BUILTIN_PHARMA_BANK_ID,
+  BUILTIN_PPT_BANK_ID,
 ];
 export const MIN_UI_SCALE = 0.6;
 export const MAX_UI_SCALE = 1.2;
@@ -63,6 +87,34 @@ export function createClinicalMedicineBank(): QuestionBank {
   };
 }
 
+export function createClinicalPharmaBank(): QuestionBank {
+  return {
+    id: BUILTIN_PHARMA_BANK_ID,
+    name: '临床药物治疗',
+    description:
+      '内置题库：涵盖消化、血液、心血管、神经、呼吸、内分泌、感染及临床各系统药物治疗 113 道高频考点',
+    isBuiltin: true,
+    createdAt: 1700000200000,
+    updatedAt: 1700000200000,
+    chapters: CLINICAL_PHARMA_CHAPTERS,
+    questions: CLINICAL_PHARMA_QUESTIONS,
+  };
+}
+
+export function createPptQuizBank(): QuestionBank {
+  return {
+    id: BUILTIN_PPT_BANK_ID,
+    name: 'ppt题',
+    description:
+      '内置题库：课程 PPT 精选药理机制、抗微生物药与各系统治疗 84 道核心考题',
+    isBuiltin: true,
+    createdAt: 1700000300000,
+    updatedAt: 1700000300000,
+    chapters: PPT_QUIZ_CHAPTERS,
+    questions: PPT_QUIZ_QUESTIONS,
+  };
+}
+
 export function createBuiltinBank(): QuestionBank {
   return {
     id: BUILTIN_BANK_ID,
@@ -77,7 +129,11 @@ export function createBuiltinBank(): QuestionBank {
 }
 
 export function createBuiltinBanks(): QuestionBank[] {
-  return [createClinicalMedicineBank(), createBuiltinBank()];
+  return [
+    createClinicalMedicineBank(),
+    createClinicalPharmaBank(),
+    createPptQuizBank(),
+  ];
 }
 
 export function clampUiScale(value: number): number {
@@ -99,14 +155,74 @@ export const DEFAULT_WRONG_CLEAR_THRESHOLD = 3;
 
 export function clampWrongClearThreshold(value: number): number {
   if (!Number.isFinite(value)) return DEFAULT_WRONG_CLEAR_THRESHOLD;
-  return Math.min(10, Math.max(1, Math.round(value)));
+  return Math.min(10, Math.max(0, Math.round(value)));
+}
+
+export const DEFAULT_AUTO_NEXT_DELAY_MS = 280;
+export const MIN_AUTO_NEXT_DELAY_MS = 150;
+export const MAX_AUTO_NEXT_DELAY_MS = 1500;
+
+export const AUTO_NEXT_DELAY_PRESETS = [
+  { id: 'fast', label: '极速 0.25s', shortLabel: '极速', ms: 250 },
+  { id: 'quick', label: '快速 0.35s', shortLabel: '快速', ms: 350 },
+  { id: 'relaxed', label: '舒缓 0.65s', shortLabel: '舒缓', ms: 650 },
+] as const;
+
+export function clampAutoNextDelayMs(value?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_AUTO_NEXT_DELAY_MS;
+  }
+  return Math.min(
+    MAX_AUTO_NEXT_DELAY_MS,
+    Math.max(MIN_AUTO_NEXT_DELAY_MS, Math.round(value))
+  );
+}
+
+export function getAutoNextPresetIndex(delayMs?: number): 0 | 1 | 2 {
+  const safe = clampAutoNextDelayMs(delayMs);
+  if (safe <= 290) return 0;
+  if (safe <= 480) return 1;
+  return 2;
+}
+
+export const MIN_STEM_FONT_SIZE = 14;
+export const MAX_STEM_FONT_SIZE = 28;
+export const DEFAULT_STEM_FONT_SIZE = 17;
+
+export const MIN_OPTION_FONT_SIZE = 13;
+export const MAX_OPTION_FONT_SIZE = 24;
+export const DEFAULT_OPTION_FONT_SIZE = 15;
+
+export function clampStemFontSize(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_STEM_FONT_SIZE;
+  return Math.min(MAX_STEM_FONT_SIZE, Math.max(MIN_STEM_FONT_SIZE, Math.round(value)));
+}
+
+export function clampOptionFontSize(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_OPTION_FONT_SIZE;
+  return Math.min(MAX_OPTION_FONT_SIZE, Math.max(MIN_OPTION_FONT_SIZE, Math.round(value)));
+}
+
+export function resolvePracticeLayoutMode(
+  rawMode: unknown,
+  legacyFocusMode?: boolean
+): PracticeLayoutMode {
+  if (rawMode === 'normal' || rawMode === 'focus' || rawMode === 'kaoshibao') {
+    return rawMode;
+  }
+  return legacyFocusMode ? 'focus' : 'normal';
 }
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
   theme: 'academic',
   shuffleMode: false,
   autoNextOnCorrect: false,
+  autoNextDelayMs: DEFAULT_AUTO_NEXT_DELAY_MS,
   uiScale: 1,
+  stemFontSize: DEFAULT_STEM_FONT_SIZE,
+  optionFontSize: DEFAULT_OPTION_FONT_SIZE,
+  practiceLayoutMode: 'normal',
+  kaoshibaoShowMascot: false,
   liveAiComment: false,
   focusMode: false,
   examDate: '',
@@ -117,10 +233,15 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   wrongClearThreshold: DEFAULT_WRONG_CLEAR_THRESHOLD,
   showComboAnimation: true,
   showAffinityToast: true,
+  wrongSortBy: DEFAULT_WRONG_SORT_BY,
+  wrongTimeFilter: 'all',
+  wrongOnlyWithNotes: false,
+  wrongArchiveTab: 'active',
 };
 
 export const DEFAULT_AI_CONFIG: AiProviderConfig = {
-  provider: 'builtin',
+  provider: 'site_free',
+  siteFreeModel: 'gemini-3.5-flash-lite',
   builtinModel: 'gemini-4-hydrogen',
   geminiApiKey: '',
   geminiCustomModel: '',
@@ -137,6 +258,10 @@ const VALID_THEMES: UiTheme[] = [
   'kuromi',
   'midnight',
   'butter',
+];
+const VALID_SITE_FREE_MODELS: SiteFreeGeminiModel[] = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
 ];
 const VALID_BUILTIN_MODELS: BuiltinGeminiModel[] = [
   'gemini-4-hydrogen',
@@ -242,15 +367,18 @@ export function loadBankStore(): BankStoreState {
       if (!b || typeof b !== 'object' || typeof b.id !== 'string') continue;
       const freshBuiltin = builtinById.get(b.id);
       if (freshBuiltin || b.isBuiltin) {
-        const resolvedBuiltin = freshBuiltin ?? createBuiltinBank();
-        if (!deletedSet.has(resolvedBuiltin.id) && !seenBuiltinIds.has(resolvedBuiltin.id)) {
-          seenBuiltinIds.add(resolvedBuiltin.id);
+        if (!freshBuiltin) {
+          // Drop retired built-in banks (e.g. builtin-medstats) smoothly without breaking user custom banks
+          continue;
+        }
+        if (!deletedSet.has(freshBuiltin.id) && !seenBuiltinIds.has(freshBuiltin.id)) {
+          seenBuiltinIds.add(freshBuiltin.id);
           validBanks.push({
-            ...resolvedBuiltin,
+            ...freshBuiltin,
             name:
               typeof b.name === 'string' && b.name.trim()
                 ? b.name.trim()
-                : resolvedBuiltin.name,
+                : freshBuiltin.name,
           });
         }
         continue;
@@ -404,6 +532,23 @@ export function loadPreferences(): UserPreferences {
         : rawAffinityFlag === null
           ? true
           : rawAffinityFlag !== '0' && rawAffinityFlag !== 'false';
+    const practiceLayoutMode = resolvePracticeLayoutMode(
+      parsed.practiceLayoutMode,
+      Boolean(parsed.focusMode)
+    );
+    const stemFontSize =
+      typeof parsed.stemFontSize === 'number'
+        ? clampStemFontSize(parsed.stemFontSize)
+        : DEFAULT_STEM_FONT_SIZE;
+    const optionFontSize =
+      typeof parsed.optionFontSize === 'number'
+        ? clampOptionFontSize(parsed.optionFontSize)
+        : DEFAULT_OPTION_FONT_SIZE;
+    const kaoshibaoShowMascot = Boolean(parsed.kaoshibaoShowMascot);
+    const autoNextDelayMs =
+      typeof parsed.autoNextDelayMs === 'number'
+        ? clampAutoNextDelayMs(parsed.autoNextDelayMs)
+        : DEFAULT_AUTO_NEXT_DELAY_MS;
     return {
       theme:
         parsed.theme && VALID_THEMES.includes(parsed.theme)
@@ -411,12 +556,17 @@ export function loadPreferences(): UserPreferences {
           : 'academic',
       shuffleMode: Boolean(parsed.shuffleMode),
       autoNextOnCorrect: Boolean(parsed.autoNextOnCorrect),
+      autoNextDelayMs,
       uiScale:
         typeof parsed.uiScale === 'number'
           ? clampUiScale(parsed.uiScale)
           : 1,
+      stemFontSize,
+      optionFontSize,
+      practiceLayoutMode,
+      kaoshibaoShowMascot,
       liveAiComment: Boolean(parsed.liveAiComment),
-      focusMode: Boolean(parsed.focusMode),
+      focusMode: practiceLayoutMode === 'focus',
       examDate,
       examLabel,
       mascotViewMode,
@@ -425,6 +575,10 @@ export function loadPreferences(): UserPreferences {
       wrongClearThreshold,
       showComboAnimation,
       showAffinityToast,
+      wrongSortBy: normalizeWrongSortBy(parsed.wrongSortBy),
+      wrongTimeFilter: normalizeWrongTimeRange(parsed.wrongTimeFilter),
+      wrongOnlyWithNotes: Boolean(parsed.wrongOnlyWithNotes),
+      wrongArchiveTab: normalizeWrongArchiveTab(parsed.wrongArchiveTab),
     };
   } catch {
     return DEFAULT_PREFERENCES;
@@ -461,8 +615,24 @@ export function loadAiProviderConfig(): AiProviderConfig {
       window.localStorage.getItem(GEMINI_MANUAL_API_KEY_KEY) ??
       (typeof parsed.geminiApiKey === 'string' ? parsed.geminiApiKey : '');
 
+    const resolvedProvider: AiProviderConfig['provider'] =
+      parsed.provider === 'custom'
+        ? 'custom'
+        : parsed.provider === 'builtin'
+        ? 'builtin'
+        : parsed.provider === 'site_free'
+        ? 'site_free'
+        : 'site_free';
+
+    const siteFreeModel: SiteFreeGeminiModel =
+      parsed.siteFreeModel &&
+      VALID_SITE_FREE_MODELS.includes(parsed.siteFreeModel)
+        ? parsed.siteFreeModel
+        : 'gemini-3.5-flash-lite';
+
     return {
-      provider: parsed.provider === 'custom' ? 'custom' : 'builtin',
+      provider: resolvedProvider,
+      siteFreeModel,
       builtinModel:
         parsed.builtinModel && VALID_BUILTIN_MODELS.includes(parsed.builtinModel)
           ? parsed.builtinModel
@@ -672,7 +842,11 @@ export function loadOrbPosition(): OrbPosition | null {
       typeof parsed.y === 'number' &&
       Number.isFinite(parsed.y)
     ) {
-      return { x: parsed.x, y: parsed.y };
+      const dockedEdge =
+        parsed.dockedEdge === 'left' || parsed.dockedEdge === 'right'
+          ? parsed.dockedEdge
+          : null;
+      return { x: parsed.x, y: parsed.y, dockedEdge };
     }
     return null;
   } catch {
@@ -682,8 +856,191 @@ export function loadOrbPosition(): OrbPosition | null {
 
 export function saveOrbPosition(pos: OrbPosition): void {
   try {
-    window.localStorage.setItem(ORB_POS_KEY, JSON.stringify(pos));
+    const payload: OrbPosition = {
+      x: pos.x,
+      y: pos.y,
+      dockedEdge:
+        pos.dockedEdge === 'left' || pos.dockedEdge === 'right'
+          ? pos.dockedEdge
+          : null,
+    };
+    window.localStorage.setItem(ORB_POS_KEY, JSON.stringify(payload));
   } catch {
     // Ignore storage failures silently
   }
 }
+
+// =============================================================================
+// Lightweight UI View Filter Persistence (medstats_ui_filters_v1)
+// Automatically included in Time Capsule backups via `medstats_` prefix.
+// =============================================================================
+
+export interface QuestionBankViewFilters {
+  showAllAnswers: boolean;
+  onlyBookmarked: boolean;
+  typeFilter: QuestionType | 'all';
+  chapterFilter: ChapterId | 'all';
+}
+
+export type PersistedMockExamHubMode = 'standard' | 'rogue' | 'paper' | 'ranked';
+export type PersistedMockExamScope = 'quick15' | 'all43' | ChapterId;
+
+interface UiFiltersStore {
+  bankViewByBankId?: Record<string, Partial<QuestionBankViewFilters>>;
+  heatmapWrongRange?: WrongTopicHeatmapRange;
+  mockExamHubMode?: PersistedMockExamHubMode;
+  mockExamScopeByBankId?: Record<string, string>;
+}
+
+const VALID_QUESTION_TYPE_FILTERS = new Set<string>([
+  'all',
+  'single',
+  'multiple',
+  'matching',
+  'fill_blank',
+  'term',
+  'short',
+  'case',
+]);
+
+const VALID_HEATMAP_RANGES = new Set<string>(['today', '7d', 'all']);
+const VALID_MOCK_EXAM_HUB_MODES = new Set<string>([
+  'standard',
+  'rogue',
+  'paper',
+  'ranked',
+]);
+
+function loadUiFiltersStore(): UiFiltersStore {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(UI_FILTERS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as UiFiltersStore) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveUiFiltersStore(next: UiFiltersStore): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(UI_FILTERS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage failures silently
+  }
+}
+
+export function loadQuestionBankViewFilters(
+  bankId: string | null,
+  validChapterIds: ReadonlySet<string>
+): QuestionBankViewFilters {
+  const defaults: QuestionBankViewFilters = {
+    showAllAnswers: true,
+    onlyBookmarked: false,
+    typeFilter: 'all',
+    chapterFilter: 'all',
+  };
+  if (!bankId) return defaults;
+  const entry = loadUiFiltersStore().bankViewByBankId?.[bankId];
+  if (!entry || typeof entry !== 'object') return defaults;
+  const typeFilter =
+    typeof entry.typeFilter === 'string' &&
+    VALID_QUESTION_TYPE_FILTERS.has(entry.typeFilter)
+      ? (entry.typeFilter as QuestionType | 'all')
+      : 'all';
+  const chapterFilter: ChapterId | 'all' =
+    typeof entry.chapterFilter === 'string' &&
+    (entry.chapterFilter === 'all' || validChapterIds.has(entry.chapterFilter))
+      ? entry.chapterFilter
+      : 'all';
+  return {
+    showAllAnswers:
+      typeof entry.showAllAnswers === 'boolean' ? entry.showAllAnswers : true,
+    onlyBookmarked: Boolean(entry.onlyBookmarked),
+    typeFilter,
+    chapterFilter,
+  };
+}
+
+export function saveQuestionBankViewFilters(
+  bankId: string | null,
+  next: QuestionBankViewFilters
+): void {
+  if (!bankId) return;
+  const store = loadUiFiltersStore();
+  saveUiFiltersStore({
+    ...store,
+    bankViewByBankId: {
+      ...(store.bankViewByBankId ?? {}),
+      [bankId]: {
+        showAllAnswers: Boolean(next.showAllAnswers),
+        onlyBookmarked: Boolean(next.onlyBookmarked),
+        typeFilter: VALID_QUESTION_TYPE_FILTERS.has(next.typeFilter)
+          ? next.typeFilter
+          : 'all',
+        chapterFilter: next.chapterFilter || 'all',
+      },
+    },
+  });
+}
+
+export function loadHeatmapWrongRange(): WrongTopicHeatmapRange {
+  const raw = loadUiFiltersStore().heatmapWrongRange;
+  return typeof raw === 'string' && VALID_HEATMAP_RANGES.has(raw)
+    ? (raw as WrongTopicHeatmapRange)
+    : 'today';
+}
+
+export function saveHeatmapWrongRange(range: WrongTopicHeatmapRange): void {
+  const store = loadUiFiltersStore();
+  saveUiFiltersStore({
+    ...store,
+    heatmapWrongRange: VALID_HEATMAP_RANGES.has(range) ? range : 'today',
+  });
+}
+
+export function loadMockExamViewPrefs(
+  bankId: string | null,
+  validChapterIds: ReadonlySet<string>
+): { scope: PersistedMockExamScope; hubMode: PersistedMockExamHubMode } {
+  const store = loadUiFiltersStore();
+  const hubMode: PersistedMockExamHubMode =
+    typeof store.mockExamHubMode === 'string' &&
+    VALID_MOCK_EXAM_HUB_MODES.has(store.mockExamHubMode)
+      ? (store.mockExamHubMode as PersistedMockExamHubMode)
+      : 'standard';
+  const rawScope = bankId ? store.mockExamScopeByBankId?.[bankId] : undefined;
+  const scope: PersistedMockExamScope =
+    rawScope === 'quick15' || rawScope === 'all43'
+      ? rawScope
+      : typeof rawScope === 'string' && validChapterIds.has(rawScope)
+      ? rawScope
+      : 'quick15';
+  return { scope, hubMode };
+}
+
+export function saveMockExamViewPrefs(
+  bankId: string | null,
+  update: {
+    scope?: PersistedMockExamScope;
+    hubMode?: PersistedMockExamHubMode;
+  }
+): void {
+  const store = loadUiFiltersStore();
+  const nextScopeMap = { ...(store.mockExamScopeByBankId ?? {}) };
+  if (bankId && update.scope) {
+    nextScopeMap[bankId] = update.scope;
+  }
+  const nextHubMode =
+    update.hubMode && VALID_MOCK_EXAM_HUB_MODES.has(update.hubMode)
+      ? update.hubMode
+      : store.mockExamHubMode;
+  saveUiFiltersStore({
+    ...store,
+    ...(nextHubMode ? { mockExamHubMode: nextHubMode } : {}),
+    mockExamScopeByBankId: nextScopeMap,
+  });
+}
+

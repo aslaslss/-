@@ -5,10 +5,12 @@ import {
   FileCheck2,
   RotateCcw,
   ScrollText,
+  Share2,
   Shield,
   Sparkles,
   X,
 } from 'lucide-react';
+import type { BattleReportPayload } from '../utils/chatRoomClient';
 import type { ActivePracticeContext, Question } from '../types/quiz';
 import type {
   CharacterCard,
@@ -59,6 +61,7 @@ interface ReviewerDefenseGameProps {
     isGameFever: boolean;
     isStrictWarning: boolean;
   }) => void;
+  onShareBattleReport?: (report: BattleReportPayload) => void;
   onExit: () => void;
 }
 
@@ -119,6 +122,7 @@ export function ReviewerDefenseGame({
   onRecordQuestionAttempt,
   onCompleteRun,
   onLiveContextChange,
+  onShareBattleReport,
   onExit,
 }: ReviewerDefenseGameProps) {
   const objectivePool = useMemo(
@@ -594,6 +598,26 @@ export function ReviewerDefenseGame({
         </div>
 
         <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          {onShareBattleReport && (
+            <button
+              type="button"
+              onClick={() =>
+                onShareBattleReport({
+                  sourceKind: 'defense',
+                  title: '审稿人论文保卫战',
+                  scoreLabel: published ? `IF ${impactFactor.toFixed(1)}` : '遗憾退稿',
+                  accuracy: published ? Math.min(100, Math.round((correctCount / (correctCount + 2)) * 100)) : Math.min(80, correctCount * 10),
+                  detailLabel: `回应 ${correctCount} 条审稿意见`,
+                  streak,
+                  rankBadge: published ? tier.label : 'Reject',
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium text-brand-text bg-brand-soft border border-brand-border hover:opacity-90 rounded-lg cursor-pointer"
+            >
+              <Share2 className="w-4 h-4" aria-hidden="true" />
+              晒到自习室
+            </button>
+          )}
           <button
             type="button"
             onClick={startDefense}

@@ -412,7 +412,7 @@ export function extractSillyTavernJsonFromPngBuffer(buffer: ArrayBuffer): string
 
   const rawPayload = ccv3Payload ?? charaPayload;
   if (!rawPayload || !rawPayload.trim()) {
-    throw new Error('这张 PNG 图片中没有检测到 SillyTavern 角色卡数据（缺少 chara/ccv3 文本块）。');
+    throw new Error('这张 PNG 图片中没有检测到通用角色卡数据（缺少 chara/ccv3 文本块）。');
   }
 
   const trimmed = rawPayload.trim();
@@ -597,7 +597,7 @@ export function parseSillyTavernOrNativeJson(
     '';
   const name = rawName.slice(0, 24);
   if (!name) {
-    throw new Error('角色卡缺少角色名称（name），请检查文件是否为 SillyTavern V1/V2 格式。');
+    throw new Error('角色卡缺少角色名称（name），请检查文件是否为标准 V1/V2 角色卡格式。');
   }
 
   const description =
@@ -646,7 +646,7 @@ export function parseSillyTavernOrNativeJson(
   const creatorNotesTitle =
     (Array.isArray(stData.tags) && stData.tags.length > 0
       ? String(stData.tags.slice(0, 2).join(' · '))
-      : '') || '酒馆导入角色';
+      : '') || '导入角色';
 
   const importedLorebookEntries = extractSillyTavernLorebook(
     stData.character_book ?? root.character_book
@@ -662,7 +662,7 @@ export function parseSillyTavernOrNativeJson(
     card: {
       id: `char-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       name,
-      title: creatorNotesTitle.slice(0, 28) || '酒馆导入角色',
+      title: creatorNotesTitle.slice(0, 28) || '导入角色',
       avatarUrl: options?.avatarUrlOverride || pickSafeUrl(stData.avatar),
       wrongReactionStyle: 'auto',
       systemPrompt: mergedSystemPrompt,

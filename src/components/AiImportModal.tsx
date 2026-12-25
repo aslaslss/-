@@ -20,12 +20,14 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  Scissors,
   SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   AiProviderConfig,
@@ -44,6 +46,7 @@ import {
   deduplicateDraftsByStem,
   extractTextFromFile,
   extractTrailingAnswerKeySection,
+  formatMatchingAnswerSummary,
   parseAiQuestionsResponse,
   parseAnswerKeyMap,
   splitTextIntoChunks,
@@ -64,10 +67,13 @@ import {
   MISSING_GEMINI_KEY_ERROR,
   callGeminiGenerateContent,
   isGeminiKeyMissingError,
-  resolveEffectiveGeminiModel,
+  isGeminiProviderMode,
+  resolveGeminiExecutionConfig,
+  streamGeminiGenerateContent,
 } from '../utils/geminiClient';
 import { formatGeminiModelDisplayName } from '../utils/chatHelpers';
 import { buildQuestionExtractionPrompt } from '../utils/aiPrompts';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 interface AiImportModalProps {
   open: boolean;
@@ -82,14 +88,95 @@ interface AiImportModalProps {
 
 type ImportStep = 'input' | 'parsing' | 'review' | 'save';
 type InputMode = 'text' | 'file' | 'image';
+type ChunkSizePreset = 1800 | 3500 | 6000 | 0;
+type OutputTokensPreset = 'auto' | 32768 | 16384 | 8192;
+
+interface AiImportPrefs {
+  streamEnabled: boolean;
+  chunkSize: ChunkSizePreset;
+  maxOutputTokens: OutputTokensPreset;
+}
+
+const AI_IMPORT_PREFS_KEY = 'medstats_ai_import_prefs_v1';
+const DEFAULT_AI_IMPORT_PREFS: AiImportPrefs = {
+  streamEnabled: true,
+  chunkSize: 3500,
+  maxOutputTokens: 'auto',
+};
+
+const CHUNK_SIZE_OPTIONS: Array<{ value: ChunkSizePreset; label: string }> = [
+  { value: 1800, label: '紧凑 (1800字)' },
+  { value: 3500, label: '标准 (3500字 · 推荐)' },
+  { value: 6000, label: '大段 (6000字 · 省额度)' },
+  { value: 0, label: '整篇不拆' },
+];
+
+const OUTPUT_TOKEN_OPTIONS: Array<{ value: OutputTokensPreset; label: string }> = [
+  { value: 'auto', label: '自动/64K（默认）' },
+  { value: 32768, label: '32K' },
+  { value: 16384, label: '16K' },
+  { value: 8192, label: '8K' },
+];
+
+function loadAiImportPrefs(): AiImportPrefs {
+  try {
+    const raw = window.localStorage.getItem(AI_IMPORT_PREFS_KEY);
+    if (!raw) return DEFAULT_AI_IMPORT_PREFS;
+    const parsed = JSON.parse(raw) as Partial<AiImportPrefs>;
+    const streamEnabled =
+      typeof parsed.streamEnabled === 'boolean'
+        ? parsed.streamEnabled
+        : DEFAULT_AI_IMPORT_PREFS.streamEnabled;
+    const chunkSize: ChunkSizePreset =
+      parsed.chunkSize === 1800 ||
+      parsed.chunkSize === 3500 ||
+      parsed.chunkSize === 6000 ||
+      parsed.chunkSize === 0
+        ? parsed.chunkSize
+        : DEFAULT_AI_IMPORT_PREFS.chunkSize;
+    const maxOutputTokens: OutputTokensPreset =
+      parsed.maxOutputTokens === 'auto' ||
+      parsed.maxOutputTokens === 32768 ||
+      parsed.maxOutputTokens === 16384 ||
+      parsed.maxOutputTokens === 8192
+        ? parsed.maxOutputTokens
+        : DEFAULT_AI_IMPORT_PREFS.maxOutputTokens;
+    return { streamEnabled, chunkSize, maxOutputTokens };
+  } catch {
+    return DEFAULT_AI_IMPORT_PREFS;
+  }
+}
+
+function saveAiImportPrefs(prefs: AiImportPrefs): void {
+  try {
+    window.localStorage.setItem(AI_IMPORT_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function estimateStreamedQuestionCount(rawText: string): number {
+  const matches = rawText.match(/"stem"\s*:/g);
+  return matches ? matches.length : 0;
+}
+
+function makeTaskId(prefix = 'chunk'): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random()
+    .toString(36)
+    .slice(2, 7)}`;
+}
 
 interface ParseChunkTask {
+  id: string;
   index: number;
   label: string;
   textChunk: string;
   images: ImageAttachment[];
   status: 'pending' | 'running' | 'done' | 'error';
   extractedCount: number;
+  truncated?: boolean;
+  streamedChars?: number;
+  estimatedItems?: number;
   error?: string;
   warning?: string;
 }
@@ -111,6 +198,13 @@ function getChannelSummary(cfg: AiProviderConfig): {
   modelLabel: string;
   ready: boolean;
 } {
+  if (cfg.provider === 'site_free') {
+    return {
+      channelLabel: '免Key公共池（公益直连）',
+      modelLabel: formatGeminiModelDisplayName(cfg),
+      ready: true,
+    };
+  }
   if (cfg.provider === 'custom') {
     const model = cfg.customModel.trim() || '未填写模型';
     const ready =
@@ -141,6 +235,7 @@ export function AiImportModal({
   onSaveNewBank,
   onAppendToBank,
 }: AiImportModalProps) {
+  useBodyScrollLock(open);
   const [step, setStep] = useState<ImportStep>('input');
   const [inputMode, setInputMode] = useState<InputMode>('text');
 
@@ -173,6 +268,20 @@ export function AiImportModal({
   // Extraction options
   const [allowAiCompletion, setAllowAiCompletion] = useState(false);
   const [fixedChapter, setFixedChapter] = useState('');
+  const [importPrefs, setImportPrefs] = useState<AiImportPrefs>(() =>
+    loadAiImportPrefs()
+  );
+
+  const updateImportPrefs = useCallback(
+    (patch: Partial<AiImportPrefs>) => {
+      setImportPrefs((prev) => {
+        const next = { ...prev, ...patch };
+        saveAiImportPrefs(next);
+        return next;
+      });
+    },
+    []
+  );
 
   // Parsing state
   const [tasks, setTasks] = useState<ParseChunkTask[]>([]);
@@ -475,6 +584,7 @@ export function AiImportModal({
         const startNo = i + 1;
         const endNo = i + slice.length;
         batches.push({
+          id: makeTaskId('img-chunk'),
           index: batches.length,
           label:
             startNo === endNo
@@ -493,11 +603,20 @@ export function AiImportModal({
       detectedMaterial.autoKeyCount >= 2 && detectedMaterial.mainText.trim()
         ? detectedMaterial.mainText
         : cleanImportedText(rawText);
-    const chunks = splitTextIntoChunks(bodyForChunks, 2200);
+    const chunks =
+      importPrefs.chunkSize === 0
+        ? bodyForChunks
+          ? [bodyForChunks]
+          : []
+        : splitTextIntoChunks(bodyForChunks, importPrefs.chunkSize);
     return {
       tasks: chunks.map((chunk, idx) => ({
+        id: makeTaskId('txt-chunk'),
         index: idx,
-        label: `第 ${idx + 1} 段文本（约 ${chunk.length} 字）`,
+        label:
+          chunks.length === 1 && importPrefs.chunkSize === 0
+            ? `整篇文本（约 ${chunk.length} 字）`
+            : `第 ${idx + 1} 段文本（约 ${chunk.length} 字）`,
         textChunk: chunk,
         images: [],
         status: 'pending',
@@ -519,6 +638,13 @@ export function AiImportModal({
     abortRef.current = controller;
 
     const currentMap: Record<number, ParsedDraftQuestion[]> = { ...existingMap };
+    const useStreaming = importPrefs.streamEnabled;
+    const builtinMaxTokens =
+      importPrefs.maxOutputTokens === 'auto' ? 65536 : importPrefs.maxOutputTokens;
+    const customExplicitMaxTokens =
+      importPrefs.maxOutputTokens === 'auto'
+        ? undefined
+        : importPrefs.maxOutputTokens;
 
     for (const idx of indicesToRun) {
       if (controller.signal.aborted) break;
@@ -528,7 +654,15 @@ export function AiImportModal({
       setTasks((prev) =>
         prev.map((t) =>
           t.index === idx
-            ? { ...t, status: 'running', error: undefined, warning: undefined }
+            ? {
+                ...t,
+                status: 'running',
+                error: undefined,
+                warning: undefined,
+                truncated: false,
+                streamedChars: 0,
+                estimatedItems: 0,
+              }
             : t
         )
       );
@@ -550,6 +684,9 @@ export function AiImportModal({
               fillMissingExplanation: allowAiCompletion,
               allowAiCompletion,
               fixedChapter: fixedChapter.trim(),
+              ...(customExplicitMaxTokens !== undefined
+                ? { maxOutputTokens: customExplicitMaxTokens }
+                : {}),
             }
           : {
               provider: 'builtin',
@@ -562,12 +699,44 @@ export function AiImportModal({
               fillMissingExplanation: allowAiCompletion,
               allowAiCompletion,
               fixedChapter: fixedChapter.trim(),
+              maxOutputTokens: builtinMaxTokens,
             };
 
+      const createStreamProgressReporter = () => {
+        let lastUiFlushAt = 0;
+        let accumulated = '';
+        const flush = (force = false) => {
+          const now = Date.now();
+          if (!force && now - lastUiFlushAt < 180) return;
+          lastUiFlushAt = now;
+          const chars = accumulated.length;
+          const estItems = estimateStreamedQuestionCount(accumulated);
+          setTasks((prev) =>
+            prev.map((t) =>
+              t.index === idx
+                ? {
+                    ...t,
+                    streamedChars: chars,
+                    estimatedItems: estItems,
+                  }
+                : t
+            )
+          );
+        };
+        return {
+          pushDelta: (delta: string) => {
+            accumulated += delta;
+            flush(false);
+          },
+          flushFinal: () => flush(true),
+          getText: () => accumulated,
+        };
+      };
+
       const executeSingleChunkRequest = async () => {
-        if (aiConfig.provider === 'builtin') {
-          const apiKey = (aiConfig.geminiApiKey ?? '').trim();
-          if (!apiKey) {
+        if (isGeminiProviderMode(aiConfig.provider)) {
+          const execCfg = resolveGeminiExecutionConfig(aiConfig);
+          if (!execCfg.useSiteFree && !execCfg.apiKey) {
             throw new Error(MISSING_GEMINI_KEY_ERROR);
           }
           const systemInstruction = buildQuestionExtractionPrompt(
@@ -591,24 +760,56 @@ export function AiImportModal({
               : '请识别上述图片中的全部题目并输出标准 JSON 数组。',
           });
 
-          const { text, truncated } = await callGeminiGenerateContent({
-            apiKey,
-            model: resolveEffectiveGeminiModel(aiConfig),
-            preferProxy: aiConfig.geminiUseProxy !== false,
-            systemInstruction,
-            contents: [{ role: 'user', parts }],
-            generationConfig: {
-              temperature: 0.1,
-              maxOutputTokens: 8192,
-              responseMimeType: 'application/json',
-            },
-            signal: controller.signal,
-            timeoutMs: 60_000,
-          });
-          if (!text.trim()) {
+          const generationConfig = {
+            temperature: 0.1,
+            maxOutputTokens: builtinMaxTokens,
+            responseMimeType: 'application/json',
+            ...(!allowAiCompletion
+              ? { thinkingConfig: { thinkingLevel: 'LOW' as const } }
+              : {}),
+          };
+
+          let rawText = '';
+          let truncated = false;
+
+          if (useStreaming) {
+            const reporter = createStreamProgressReporter();
+            const streamed = await streamGeminiGenerateContent({
+              apiKey: execCfg.apiKey,
+              model: execCfg.model,
+              preferProxy: execCfg.preferProxy,
+              useSiteFree: execCfg.useSiteFree,
+              systemInstruction,
+              contents: [{ role: 'user', parts }],
+              generationConfig,
+              onDelta: (delta) => reporter.pushDelta(delta),
+              signal: controller.signal,
+              idleTimeoutMs: 60_000,
+              maxTotalTimeoutMs: 300_000,
+            });
+            reporter.flushFinal();
+            rawText = streamed.fullText;
+            truncated = streamed.truncated;
+          } else {
+            const res = await callGeminiGenerateContent({
+              apiKey: execCfg.apiKey,
+              model: execCfg.model,
+              preferProxy: execCfg.preferProxy,
+              useSiteFree: execCfg.useSiteFree,
+              systemInstruction,
+              contents: [{ role: 'user', parts }],
+              generationConfig,
+              signal: controller.signal,
+              timeoutMs: 180_000,
+            });
+            rawText = res.text;
+            truncated = res.truncated;
+          }
+
+          if (!rawText.trim()) {
             throw new Error('AI 未返回有效内容，请重试该分段。');
           }
-          const rawParsed = parseAiQuestionsResponse(text, fixedChapter);
+          const rawParsed = parseAiQuestionsResponse(rawText, fixedChapter);
           const parsed =
             Object.keys(answerKeyMap).length > 0
               ? bindAnswerKeysToDrafts(rawParsed, answerKeyMap).drafts
@@ -616,12 +817,142 @@ export function AiImportModal({
           return { parsed, truncated };
         }
 
+        // === Custom OpenAI-Compatible Provider ===
+        if (useStreaming) {
+          const chunkController = new AbortController();
+          let timeoutReason: 'idle' | 'total' | null = null;
+          let idleTimer: number | null = null;
+          const armIdleTimer = () => {
+            if (idleTimer !== null) window.clearTimeout(idleTimer);
+            idleTimer = window.setTimeout(() => {
+              timeoutReason = 'idle';
+              chunkController.abort();
+            }, 65_000);
+          };
+          armIdleTimer();
+          const totalTimer = window.setTimeout(() => {
+            timeoutReason = 'total';
+            chunkController.abort();
+          }, 305_000);
+          const onStop = () => chunkController.abort();
+          controller.signal.addEventListener('abort', onStop, { once: true });
+
+          try {
+            const res = await fetch('/api/extract-questions-stream', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: chunkController.signal,
+              body: JSON.stringify(requestPayload),
+            });
+
+            if (!res.ok) {
+              const rawBody = await res.text().catch(() => '');
+              let errData: { error?: string } = {};
+              if (rawBody.trim()) {
+                try {
+                  errData = JSON.parse(rawBody) as { error?: string };
+                } catch {
+                  // Ignore non-JSON error
+                }
+              }
+              const fallbackHttpError =
+                res.status === 413
+                  ? '请求图片体积超出网关上限（HTTP 413），请裁剪长图或降低分辨率后重试。'
+                  : res.status === 502 || res.status === 504
+                  ? `服务网关响应超时或中断（HTTP ${res.status}），建议缩短分段或重试。`
+                  : `AI 解析失败（HTTP ${res.status}）`;
+              throw new Error(errData.error || fallbackHttpError);
+            }
+
+            if (!res.body) {
+              throw new Error('未收到流式响应体，请尝试关闭流式提取后重试。');
+            }
+
+            const reporter = createStreamProgressReporter();
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder('utf-8');
+            let buffer = '';
+            let truncated = false;
+
+            const processSseLine = (rawLine: string) => {
+              const trimmed = rawLine.trim();
+              if (!trimmed.startsWith('data:')) return;
+              const dataStr = trimmed.slice(5).trim();
+              if (!dataStr || dataStr === '[DONE]') return;
+              let parsedEvent: {
+                delta?: string;
+                done?: boolean;
+                truncated?: boolean;
+                error?: string;
+              };
+              try {
+                parsedEvent = JSON.parse(dataStr);
+              } catch {
+                return;
+              }
+              if (parsedEvent.error) {
+                throw new Error(parsedEvent.error);
+              }
+              if (typeof parsedEvent.delta === 'string' && parsedEvent.delta) {
+                reporter.pushDelta(parsedEvent.delta);
+              }
+              if (parsedEvent.done) {
+                truncated = Boolean(parsedEvent.truncated);
+              }
+            };
+
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              armIdleTimer();
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split(/\r?\n/);
+              buffer = lines.pop() ?? '';
+              for (const line of lines) {
+                processSseLine(line);
+              }
+            }
+            if (buffer.trim()) {
+              processSseLine(buffer);
+            }
+            reporter.flushFinal();
+
+            const fullText = reporter.getText();
+            if (!fullText.trim()) {
+              throw new Error('AI 未返回有效内容，请重试该分段。');
+            }
+            const rawParsed = parseAiQuestionsResponse(fullText, fixedChapter);
+            const parsed =
+              Object.keys(answerKeyMap).length > 0
+                ? bindAnswerKeysToDrafts(rawParsed, answerKeyMap).drafts
+                : rawParsed;
+            return { parsed, truncated };
+          } catch (err) {
+            if (
+              (err as Error)?.name === 'AbortError' &&
+              timeoutReason &&
+              !controller.signal.aborted
+            ) {
+              throw new Error(
+                timeoutReason === 'total'
+                  ? '本分段流式解析总耗时超过上限（300秒），建议缩短分段重试。'
+                  : '本分段流式解析空闲超时（连续65秒无新输出），请重试或关闭流式提取。'
+              );
+            }
+            throw err;
+          } finally {
+            if (idleTimer !== null) window.clearTimeout(idleTimer);
+            window.clearTimeout(totalTimer);
+            controller.signal.removeEventListener('abort', onStop);
+          }
+        }
+
         const chunkController = new AbortController();
         let timedOut = false;
         const timeoutId = window.setTimeout(() => {
           timedOut = true;
           chunkController.abort();
-        }, 60_000);
+        }, 180_000);
         const onStop = () => chunkController.abort();
         controller.signal.addEventListener('abort', onStop, { once: true });
 
@@ -651,7 +982,7 @@ export function AiImportModal({
               res.status === 413
                 ? '请求图片体积超出网关上限（HTTP 413），请裁剪长图或降低分辨率后重试。'
                 : res.status === 502 || res.status === 504
-                ? `服务网关响应超时或中断（HTTP ${res.status}），建议裁剪图片或缩短文本后重试。`
+                ? `服务网关响应超时或中断（HTTP ${res.status}），建议开启流式提取或缩短文本后重试。`
                 : `AI 解析失败（HTTP ${res.status}）`;
             throw new Error(data.error || fallbackHttpError);
           }
@@ -671,7 +1002,7 @@ export function AiImportModal({
             timedOut &&
             !controller.signal.aborted
           ) {
-            throw new Error('本分段解析超时（60秒熔断），请重试。');
+            throw new Error('本分段解析超时（180秒熔断），建议开启流式提取或缩短分段后重试。');
           }
           throw err;
         } finally {
@@ -710,7 +1041,7 @@ export function AiImportModal({
               ? '未从该图片中识别出有效题目。若截图过长或字号较小，建议分片截取后重试，或点击右上角切换模型。'
               : '未从该段文本中提取到有效题目格式，请检查内容后重试。';
         } else if (truncated) {
-          warning = `输出接近长度上限，已自动抢救保存完整的前 ${parsed.length} 题；如发现末尾题目遗漏，建议将该段拆小重试。`;
+          warning = `输出达到模型单次长度上限，已自动抢救保存完整的前 ${parsed.length} 题；可点击右侧「拆半重试本段」自动补齐遗漏题目。`;
         }
 
         setTasks((prev) =>
@@ -720,6 +1051,7 @@ export function AiImportModal({
                   ...t,
                   status: 'done',
                   extractedCount: parsed.length,
+                  truncated: Boolean(truncated),
                   error: undefined,
                   warning,
                 }
@@ -742,7 +1074,13 @@ export function AiImportModal({
         setTasks((prev) =>
           prev.map((t) =>
             t.index === idx
-              ? { ...t, status: 'error', error: message, warning: undefined }
+              ? {
+                  ...t,
+                  status: 'error',
+                  truncated: false,
+                  error: message,
+                  warning: undefined,
+                }
               : t
           )
         );
@@ -758,10 +1096,11 @@ export function AiImportModal({
         flattened.push(...currentMap[t.index]);
       }
     });
+    const deduped = deduplicateDraftsByStem(flattened, []).unique;
     setDrafts(
       Object.keys(answerKeyMap).length > 0
-        ? bindAnswerKeysToDrafts(flattened, answerKeyMap).drafts
-        : flattened
+        ? bindAnswerKeysToDrafts(deduped, answerKeyMap).drafts
+        : deduped
     );
   };
 
@@ -829,6 +1168,81 @@ export function AiImportModal({
     void runChunkTasks(tasks, failedIndices, draftsByChunk, activeAnswerKeyMap);
   };
 
+  const handleSplitHalfRetry = (taskIndex: number) => {
+    if (isParsing) return;
+    const target = tasks[taskIndex];
+    if (!target || target.images.length > 0) return;
+    const sourceText = target.textChunk.trim();
+    if (sourceText.length < 160) return;
+
+    let parts = splitTextIntoChunks(
+      sourceText,
+      Math.max(900, Math.floor(sourceText.length / 2))
+    );
+
+    // Fallback midpoint line split when a dense block has no detectable question boundaries
+    if (parts.length < 2) {
+      const mid = Math.floor(sourceText.length / 2);
+      const newlineAfter = sourceText.indexOf('\n', mid);
+      const newlineBefore = sourceText.lastIndexOf('\n', mid);
+      const splitAt =
+        newlineAfter > 0 && newlineAfter - mid < sourceText.length * 0.25
+          ? newlineAfter
+          : newlineBefore > sourceText.length * 0.25
+          ? newlineBefore
+          : mid;
+      const firstHalf = sourceText.slice(0, splitAt).trim();
+      const secondHalf = sourceText.slice(splitAt).trim();
+      if (firstHalf && secondHalf) {
+        parts = [firstHalf, secondHalf];
+      }
+    }
+
+    if (parts.length < 2) {
+      void runChunkTasks(tasks, [taskIndex], draftsByChunk, activeAnswerKeyMap);
+      return;
+    }
+
+    const baseTitle = target.label.replace(/（约\s*\d+\s*字）$/, '').trim();
+    const replacementTasks: ParseChunkTask[] = parts.map((chunkText, subIdx) => ({
+      id: makeTaskId('split-chunk'),
+      index: taskIndex + subIdx,
+      label: `${baseTitle} · 拆半 ${subIdx + 1}/${parts.length}（约 ${chunkText.length} 字）`,
+      textChunk: chunkText,
+      images: [],
+      status: 'pending',
+      extractedCount: 0,
+      truncated: false,
+      streamedChars: 0,
+      estimatedItems: 0,
+    }));
+
+    const delta = replacementTasks.length - 1;
+    const nextTasks: ParseChunkTask[] = [
+      ...tasks.slice(0, taskIndex),
+      ...replacementTasks,
+      ...tasks.slice(taskIndex + 1),
+    ].map((t, idx) => ({ ...t, index: idx }));
+
+    const nextDraftsByChunk: Record<number, ParsedDraftQuestion[]> = {};
+    for (const [rawKey, list] of Object.entries(draftsByChunk)) {
+      const oldIdx = Number(rawKey);
+      if (oldIdx === taskIndex) continue;
+      const mappedIdx = oldIdx > taskIndex ? oldIdx + delta : oldIdx;
+      nextDraftsByChunk[mappedIdx] = list;
+    }
+
+    const indicesToRun = replacementTasks.map((_, subIdx) => taskIndex + subIdx);
+    setTasks(nextTasks);
+    setDraftsByChunk(nextDraftsByChunk);
+    void runChunkTasks(
+      nextTasks,
+      indicesToRun,
+      nextDraftsByChunk,
+      activeAnswerKeyMap
+    );
+  };
+
   const handleEnterReview = () => {
     const flattened: ParsedDraftQuestion[] = [];
     tasks.forEach((t) => {
@@ -836,10 +1250,11 @@ export function AiImportModal({
         flattened.push(...draftsByChunk[t.index]);
       }
     });
+    const deduped = deduplicateDraftsByStem(flattened, []).unique;
     setDrafts(
       Object.keys(activeAnswerKeyMap).length > 0
-        ? bindAnswerKeysToDrafts(flattened, activeAnswerKeyMap).drafts
-        : flattened
+        ? bindAnswerKeysToDrafts(deduped, activeAnswerKeyMap).drafts
+        : deduped
     );
     setReviewFilter('all');
     setRepairProgress(null);
@@ -1033,6 +1448,7 @@ export function AiImportModal({
     const counts: Record<QuestionType, number> = {
       single: 0,
       multiple: 0,
+      matching: 0,
       fill_blank: 0,
       term: 0,
       short: 0,
@@ -1044,21 +1460,24 @@ export function AiImportModal({
     return counts;
   }, [drafts]);
 
-  const estimatedChunkCount =
-    inputMode !== 'image' && rawText.trim()
-      ? splitTextIntoChunks(
-          detectedMaterial.autoKeyCount >= 2 && detectedMaterial.mainText.trim()
-            ? detectedMaterial.mainText
-            : cleanImportedText(rawText),
-          2200
-        ).length
-      : 0;
+  const bodyTextForEstimate = useMemo(() => {
+    if (inputMode === 'image' || !rawText.trim()) return '';
+    return detectedMaterial.autoKeyCount >= 2 && detectedMaterial.mainText.trim()
+      ? detectedMaterial.mainText
+      : cleanImportedText(rawText);
+  }, [inputMode, rawText, detectedMaterial.autoKeyCount, detectedMaterial.mainText]);
+
+  const estimatedChunkCount = useMemo(() => {
+    if (!bodyTextForEstimate) return 0;
+    if (importPrefs.chunkSize === 0) return 1;
+    return splitTextIntoChunks(bodyTextForEstimate, importPrefs.chunkSize).length;
+  }, [bodyTextForEstimate, importPrefs.chunkSize]);
 
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-5 bg-black/55 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[65] flex items-center justify-center p-2.5 sm:p-5 bg-black/55 backdrop-blur-[2px] touch-none"
       role="dialog"
       aria-modal="true"
       aria-label="AI 智能导题"
@@ -1071,7 +1490,7 @@ export function AiImportModal({
         className="w-full max-w-4xl max-h-[92dvh] bg-surface border border-line rounded-2xl shadow-2xl flex flex-col overflow-hidden text-ink"
       >
         {/* Header with synced AI channel bar */}
-        <header className="px-4 sm:px-6 py-3.5 border-b border-line bg-surface shrink-0 space-y-2.5">
+        <header className="px-4 sm:px-6 py-3.5 border-b border-line bg-surface shrink-0 touch-none space-y-2.5">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-9 h-9 rounded-xl bg-brand-soft border border-brand-border flex items-center justify-center shrink-0">
@@ -1171,7 +1590,7 @@ export function AiImportModal({
         </header>
 
         {/* Body Content */}
-        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-4 sm:px-6 py-4 space-y-4">
           {/* ================= STEP 1: INPUT ================= */}
           {step === 'input' && (
             <>
@@ -1607,41 +2026,155 @@ export function AiImportModal({
               </div>
 
               {/* Extraction Controls */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-line-soft">
-                <div className="p-3 rounded-xl bg-elevated border border-line-soft flex items-start justify-between gap-3">
-                  <div className="space-y-0.5">
-                    <p className="text-xs sm:text-sm font-medium text-ink">
-                      缺失选项或解析时允许 AI 按学科规范补全
-                    </p>
-                    <p className="text-[11px] text-ink-3 leading-relaxed">
-                      默认关闭（严格仅提取原文）；开启后自动补齐缺失项并标「AI补全」
-                    </p>
+              <div className="space-y-3 pt-2 border-t border-line-soft">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-3 rounded-xl bg-elevated border border-line-soft flex items-start justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <p className="text-xs sm:text-sm font-medium text-ink">
+                        缺失选项或解析时允许 AI 按学科规范补全
+                      </p>
+                      <p className="text-[11px] text-ink-3 leading-relaxed">
+                        默认关闭（严格仅提取原文）；开启后自动补齐缺失项并标「AI补全」
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={allowAiCompletion}
+                      onChange={(e) => setAllowAiCompletion(e.target.checked)}
+                      aria-label="缺失选项或解析时允许 AI 按学科规范补全"
+                      className="mt-1 w-4 h-4 accent-[var(--color-brand)] rounded cursor-pointer shrink-0"
+                    />
                   </div>
-                  <input
-                    type="checkbox"
-                    checked={allowAiCompletion}
-                    onChange={(e) => setAllowAiCompletion(e.target.checked)}
-                    aria-label="缺失选项或解析时允许 AI 按学科规范补全"
-                    className="mt-1 w-4 h-4 accent-[var(--color-brand)] rounded cursor-pointer shrink-0"
-                  />
+
+                  <div className="p-3 rounded-xl bg-elevated border border-line-soft space-y-1.5">
+                    <label
+                      htmlFor="ai-import-fixed-chapter"
+                      className="block text-xs sm:text-sm font-medium text-ink"
+                    >
+                      统一指定章节（选填）
+                    </label>
+                    <input
+                      id="ai-import-fixed-chapter"
+                      type="text"
+                      value={fixedChapter}
+                      onChange={(e) => setFixedChapter(e.target.value)}
+                      maxLength={48}
+                      placeholder="留空则由 AI 自动归纳章节"
+                      className="w-full h-8 px-2.5 text-xs sm:text-sm text-ink placeholder:text-ink-3 bg-surface border border-line rounded-lg focus:outline-none focus:border-brand"
+                    />
+                  </div>
                 </div>
 
-                <div className="p-3 rounded-xl bg-elevated border border-line-soft space-y-1.5">
-                  <label
-                    htmlFor="ai-import-fixed-chapter"
-                    className="block text-xs sm:text-sm font-medium text-ink"
-                  >
-                    统一指定章节（选填）
-                  </label>
-                  <input
-                    id="ai-import-fixed-chapter"
-                    type="text"
-                    value={fixedChapter}
-                    onChange={(e) => setFixedChapter(e.target.value)}
-                    maxLength={48}
-                    placeholder="留空则由 AI 自动归纳章节"
-                    className="w-full h-8 px-2.5 text-xs sm:text-sm text-ink placeholder:text-ink-3 bg-surface border border-line rounded-lg focus:outline-none focus:border-brand"
-                  />
+                {/* Streaming, Chunk Size & Output Limit Controls */}
+                <div
+                  data-testid="ai-import-advanced-prefs"
+                  className="p-3 rounded-xl bg-elevated border border-line-soft space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="space-y-0.5 min-w-0">
+                      <p className="text-xs sm:text-sm font-medium text-ink flex items-center gap-1.5">
+                        <Zap
+                          className="w-3.5 h-3.5 text-brand-text shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>流式提取</span>
+                      </p>
+                      <p className="text-[11px] text-ink-3 leading-relaxed">
+                        实时边生成边接收，避免长文本 60 秒超时，少数不支持流式的自定义中转可关闭
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={importPrefs.streamEnabled}
+                      onChange={(e) =>
+                        updateImportPrefs({ streamEnabled: e.target.checked })
+                      }
+                      aria-label="流式提取"
+                      data-testid="ai-import-stream-toggle"
+                      className="mt-1 w-4 h-4 accent-[var(--color-brand)] rounded cursor-pointer shrink-0"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-line-soft/70">
+                    <div className="space-y-1">
+                      <span className="block text-[11px] font-medium text-ink-2">
+                        单段长度
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="单段长度"
+                        className="flex flex-wrap gap-1"
+                      >
+                        {CHUNK_SIZE_OPTIONS.map((opt) => {
+                          const active = importPrefs.chunkSize === opt.value;
+                          return (
+                            <button
+                              key={String(opt.value)}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() =>
+                                updateImportPrefs({ chunkSize: opt.value })
+                              }
+                              className={`px-2 py-1 text-[11px] rounded-lg border transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-brand-soft border-brand-border text-brand-text font-semibold'
+                                  : 'bg-surface border-line-soft text-ink-2 hover:text-ink hover:border-line'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="block text-[11px] font-medium text-ink-2">
+                        输出上限
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="输出上限"
+                        className="flex flex-wrap gap-1"
+                      >
+                        {OUTPUT_TOKEN_OPTIONS.map((opt) => {
+                          const active = importPrefs.maxOutputTokens === opt.value;
+                          return (
+                            <button
+                              key={String(opt.value)}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() =>
+                                updateImportPrefs({
+                                  maxOutputTokens: opt.value,
+                                })
+                              }
+                              className={`px-2 py-1 text-[11px] rounded-lg border transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-brand-soft border-brand-border text-brand-text font-semibold'
+                                  : 'bg-surface border-line-soft text-ink-2 hover:text-ink hover:border-line'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  {importPrefs.chunkSize === 0 &&
+                    bodyTextForEstimate.length > 18000 && (
+                      <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-800 dark:text-amber-200 flex items-start gap-1.5 leading-relaxed">
+                        <AlertTriangle
+                          className="w-3.5 h-3.5 shrink-0 mt-0.5"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          当前正文共 {bodyTextForEstimate.length.toLocaleString()} 字，选择「整篇不拆」可能触发单次模型输出上限；建议切换为「标准 (3500字)」或「大段 (6000字)」分段提取更稳妥。
+                        </span>
+                      </div>
+                    )}
                 </div>
               </div>
 
@@ -1739,10 +2272,10 @@ export function AiImportModal({
               <div className="space-y-2">
                 {tasks.map((task) => (
                   <div
-                    key={task.index}
+                    key={task.id}
                     className="p-3 rounded-xl bg-surface border border-line flex flex-col gap-1.5 text-xs"
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-medium text-ink">
                         {task.label}
                       </span>
@@ -1765,7 +2298,15 @@ export function AiImportModal({
                             : task.status === 'error'
                             ? '解析失败'
                             : task.status === 'running'
-                            ? 'AI 解析中…'
+                            ? task.streamedChars && task.streamedChars > 0
+                              ? `流式提取中 · 已收 ${task.streamedChars.toLocaleString()} 字${
+                                  task.estimatedItems && task.estimatedItems > 0
+                                    ? ` · 约 ${task.estimatedItems} 题`
+                                    : ''
+                                }…`
+                              : importPrefs.streamEnabled
+                              ? '流式连接中…'
+                              : 'AI 解析中…'
                             : '等待中'}
                         </span>
                         {!isParsing &&
@@ -1795,9 +2336,26 @@ export function AiImportModal({
                       </p>
                     )}
                     {task.warning && !task.error && (
-                      <p className="text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-lg px-2.5 py-1.5 leading-relaxed">
-                        {task.warning}
-                      </p>
+                      <div className="text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-lg px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 leading-relaxed">
+                        <span className="flex-1 min-w-0">{task.warning}</span>
+                        {task.truncated &&
+                          task.images.length === 0 &&
+                          task.textChunk.trim().length >= 160 && (
+                            <button
+                              type="button"
+                              disabled={isParsing}
+                              onClick={() => handleSplitHalfRetry(task.index)}
+                              data-testid={`ai-import-split-half-${task.index}`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-amber-900 dark:text-amber-100 bg-amber-200/75 dark:bg-amber-800/70 hover:bg-amber-200 dark:hover:bg-amber-700/80 disabled:opacity-50 border border-amber-300 dark:border-amber-600 rounded-md transition-colors cursor-pointer shrink-0"
+                            >
+                              <Scissors
+                                className="w-3 h-3"
+                                aria-hidden="true"
+                              />
+                              拆半重试本段
+                            </button>
+                          )}
+                      </div>
                     )}
                   </div>
                 ))}
@@ -1867,7 +2425,8 @@ export function AiImportModal({
                       </button>
                     )}
                     <span className="text-ink-3 hidden sm:inline ml-1 tabular-nums">
-                      单选 {typeCounts.single} · 多选 {typeCounts.multiple} · 填空{' '}
+                      单选 {typeCounts.single} · 多选 {typeCounts.multiple} · 配伍{' '}
+                      {typeCounts.matching} · 填空{' '}
                       {typeCounts.fill_blank} · 名词 {typeCounts.term} · 简答{' '}
                       {typeCounts.short} · 计算 {typeCounts.case}
                     </span>
@@ -1934,6 +2493,7 @@ export function AiImportModal({
                     const isExpanded = expandedDraftId === draft.id;
                     const isObj =
                       draft.type === 'single' || draft.type === 'multiple';
+                    const isMatching = draft.type === 'matching';
                     const isFill = draft.type === 'fill_blank';
 
                     return (
@@ -2039,33 +2599,55 @@ export function AiImportModal({
                                       const nextObj =
                                         nextType === 'single' ||
                                         nextType === 'multiple';
+                                      const nextMatch = nextType === 'matching';
                                       const nextFill = nextType === 'fill_blank';
                                       const nextAnswers = nextFill
                                         ? prev.answers && prev.answers.length > 0
                                           ? prev.answers
                                           : [[prev.answerSummary || '']]
                                         : undefined;
+                                      const nextOptions =
+                                        (nextObj || nextMatch) &&
+                                        prev.options.length === 0
+                                          ? [
+                                              { key: 'A', text: '' },
+                                              { key: 'B', text: '' },
+                                              { key: 'C', text: '' },
+                                              { key: 'D', text: '' },
+                                              ...(nextMatch
+                                                ? [{ key: 'E', text: '' }]
+                                                : []),
+                                            ]
+                                          : nextObj || nextMatch
+                                          ? prev.options
+                                          : [];
+                                      const nextSubs = nextMatch
+                                        ? prev.subQuestions &&
+                                          prev.subQuestions.length >= 2
+                                          ? prev.subQuestions
+                                          : [
+                                              { id: 'sub-1', stem: '', answer: 'A' },
+                                              { id: 'sub-2', stem: '', answer: 'B' },
+                                            ]
+                                        : undefined;
                                       return {
                                         ...prev,
                                         type: nextType,
-                                        options:
-                                          nextObj && prev.options.length === 0
-                                            ? [
-                                                { key: 'A', text: '' },
-                                                { key: 'B', text: '' },
-                                                { key: 'C', text: '' },
-                                                { key: 'D', text: '' },
-                                              ]
-                                            : nextObj
-                                            ? prev.options
-                                            : [],
-                                        correctAnswers:
-                                          nextType === 'single'
-                                            ? prev.correctAnswers.slice(0, 1)
-                                            : nextObj
-                                            ? prev.correctAnswers
-                                            : [],
+                                        options: nextOptions,
+                                        subQuestions: nextSubs,
+                                        correctAnswers: nextMatch
+                                          ? (nextSubs ?? []).map((s) => s.answer)
+                                          : nextType === 'single'
+                                          ? prev.correctAnswers.slice(0, 1)
+                                          : nextObj
+                                          ? prev.correctAnswers
+                                          : [],
                                         answers: nextAnswers,
+                                        answerSummary: nextMatch
+                                          ? formatMatchingAnswerSummary(
+                                              nextSubs ?? []
+                                            )
+                                          : prev.answerSummary,
                                       };
                                     });
                                   }}
@@ -2073,6 +2655,7 @@ export function AiImportModal({
                                 >
                                   <option value="single">单选题</option>
                                   <option value="multiple">多选题</option>
+                                  <option value="matching">配伍题</option>
                                   <option value="fill_blank">填空题</option>
                                   <option value="term">名词解释</option>
                                   <option value="short">简答题</option>
@@ -2231,6 +2814,211 @@ export function AiImportModal({
                                       </div>
                                     );
                                   })}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* B1 Matching shared options + subQuestions editor */}
+                            {isMatching && (
+                              <div className="space-y-3">
+                                <div className="space-y-2">
+                                  <div className="flex items-center justify-between">
+                                    <span className="font-medium text-ink-2">
+                                      共用备选答案（A–E）
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateDraft(draft.id, (prev) => {
+                                          const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+                                          const nextKey =
+                                            letters[prev.options.length] ??
+                                            String(prev.options.length + 1);
+                                          return {
+                                            ...prev,
+                                            options: [
+                                              ...prev.options,
+                                              { key: nextKey, text: '' },
+                                            ],
+                                          };
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 text-brand-text hover:underline cursor-pointer"
+                                    >
+                                      <Plus className="w-3 h-3" aria-hidden="true" />
+                                      添加备选项
+                                    </button>
+                                  </div>
+                                  <div className="space-y-1.5">
+                                    {draft.options.map((opt, optIdx) => (
+                                      <div
+                                        key={`${opt.key}-${optIdx}`}
+                                        className="flex items-center gap-2"
+                                      >
+                                        <span className="w-8 h-8 rounded-lg border border-line bg-elevated text-ink-2 text-xs font-mono font-semibold flex items-center justify-center shrink-0">
+                                          {opt.key}
+                                        </span>
+                                        <input
+                                          type="text"
+                                          value={opt.text}
+                                          onChange={(e) =>
+                                            updateDraft(draft.id, (prev) => ({
+                                              ...prev,
+                                              options: prev.options.map((o, j) =>
+                                                j === optIdx
+                                                  ? { ...o, text: e.target.value }
+                                                  : o
+                                              ),
+                                            }))
+                                          }
+                                          className="flex-1 min-w-0 h-8 px-2.5 text-xs text-ink bg-elevated border border-line rounded-lg focus:outline-none focus:border-brand"
+                                        />
+                                        {draft.options.length > 2 && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              updateDraft(draft.id, (prev) => ({
+                                                ...prev,
+                                                options: prev.options.filter(
+                                                  (_, j) => j !== optIdx
+                                                ),
+                                              }))
+                                            }
+                                            aria-label={`删除备选项 ${opt.key}`}
+                                            className="w-7 h-7 flex items-center justify-center text-ink-3 hover:text-err-text cursor-pointer"
+                                          >
+                                            <X className="w-3.5 h-3.5" aria-hidden="true" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                <div className="space-y-2">
+                                  <div className="flex items-center justify-between">
+                                    <span className="font-medium text-ink-2">
+                                      配伍小题及对应字母（允许重复选择同一备选项）
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateDraft(draft.id, (prev) => {
+                                          const curr = prev.subQuestions ?? [];
+                                          const nextSubs = [
+                                            ...curr,
+                                            {
+                                              id: `sub-${curr.length + 1}`,
+                                              stem: '',
+                                              answer: prev.options[0]?.key ?? 'A',
+                                            },
+                                          ];
+                                          return {
+                                            ...prev,
+                                            subQuestions: nextSubs,
+                                            correctAnswers: nextSubs.map(
+                                              (s) => s.answer
+                                            ),
+                                            answerSummary:
+                                              formatMatchingAnswerSummary(nextSubs),
+                                          };
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 text-brand-text hover:underline cursor-pointer"
+                                    >
+                                      <Plus className="w-3 h-3" aria-hidden="true" />
+                                      添加小题
+                                    </button>
+                                  </div>
+                                  <div className="space-y-1.5">
+                                    {(draft.subQuestions ?? []).map((sq, sqIdx) => (
+                                      <div
+                                        key={sq.id || sqIdx}
+                                        className="flex items-center gap-2"
+                                      >
+                                        <span className="px-2 py-1 rounded-md bg-brand-soft border border-brand-border text-brand-text font-mono font-semibold text-[11px] shrink-0">
+                                          ({sqIdx + 1})
+                                        </span>
+                                        <input
+                                          type="text"
+                                          value={sq.stem}
+                                          placeholder="输入配伍小题干"
+                                          onChange={(e) =>
+                                            updateDraft(draft.id, (prev) => ({
+                                              ...prev,
+                                              subQuestions: (
+                                                prev.subQuestions ?? []
+                                              ).map((s, j) =>
+                                                j === sqIdx
+                                                  ? { ...s, stem: e.target.value }
+                                                  : s
+                                              ),
+                                            }))
+                                          }
+                                          className="flex-1 min-w-0 h-8 px-2.5 text-xs text-ink bg-elevated border border-line rounded-lg focus:outline-none focus:border-brand"
+                                        />
+                                        <select
+                                          value={sq.answer}
+                                          onChange={(e) =>
+                                            updateDraft(draft.id, (prev) => {
+                                              const nextSubs = (
+                                                prev.subQuestions ?? []
+                                              ).map((s, j) =>
+                                                j === sqIdx
+                                                  ? { ...s, answer: e.target.value }
+                                                  : s
+                                              );
+                                              return {
+                                                ...prev,
+                                                subQuestions: nextSubs,
+                                                correctAnswers: nextSubs.map(
+                                                  (s) => s.answer
+                                                ),
+                                                answerSummary:
+                                                  formatMatchingAnswerSummary(
+                                                    nextSubs
+                                                  ),
+                                              };
+                                            })
+                                          }
+                                          className="w-16 h-8 px-1.5 text-xs font-mono font-semibold text-ink bg-elevated border border-line rounded-lg cursor-pointer"
+                                        >
+                                          {draft.options.map((o) => (
+                                            <option key={o.key} value={o.key}>
+                                              {o.key}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        {(draft.subQuestions?.length ?? 0) > 2 && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              updateDraft(draft.id, (prev) => {
+                                                const nextSubs = (
+                                                  prev.subQuestions ?? []
+                                                ).filter((_, j) => j !== sqIdx);
+                                                return {
+                                                  ...prev,
+                                                  subQuestions: nextSubs,
+                                                  correctAnswers: nextSubs.map(
+                                                    (s) => s.answer
+                                                  ),
+                                                  answerSummary:
+                                                    formatMatchingAnswerSummary(
+                                                      nextSubs
+                                                    ),
+                                                };
+                                              })
+                                            }
+                                            aria-label={`删除第 ${sqIdx + 1} 小题`}
+                                            className="w-7 h-7 flex items-center justify-center text-ink-3 hover:text-err-text cursor-pointer"
+                                          >
+                                            <X className="w-3.5 h-3.5" aria-hidden="true" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
                                 </div>
                               </div>
                             )}
@@ -2460,7 +3248,8 @@ export function AiImportModal({
                       准备入库 {drafts.length} 道校对完成的题目
                     </p>
                     <p className="text-xs text-ink-3 tabular-nums">
-                      单选 {typeCounts.single} · 多选 {typeCounts.multiple} · 填空{' '}
+                      单选 {typeCounts.single} · 多选 {typeCounts.multiple} · 配伍{' '}
+                      {typeCounts.matching} · 填空{' '}
                       {typeCounts.fill_blank} · 名词解释 {typeCounts.term} · 简答{' '}
                       {typeCounts.short} · 综合计算 {typeCounts.case}
                     </p>

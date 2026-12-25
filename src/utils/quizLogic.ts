@@ -2,6 +2,7 @@ import type {
   ChapterId,
   ChapterInfo,
   ChapterStat,
+  MatchingSubQuestion,
   OverallStats,
   Question,
   QuestionProgress,
@@ -24,12 +25,20 @@ export function isObjectiveQuestion(type: QuestionType): boolean {
   return type === 'single' || type === 'multiple';
 }
 
+export function isMatchingQuestion(type: QuestionType): boolean {
+  return type === 'matching';
+}
+
 export function isFillBlankQuestion(type: QuestionType): boolean {
   return type === 'fill_blank';
 }
 
 export function isAutoGradableQuestion(type: QuestionType): boolean {
-  return isObjectiveQuestion(type) || isFillBlankQuestion(type);
+  return (
+    isObjectiveQuestion(type) ||
+    isMatchingQuestion(type) ||
+    isFillBlankQuestion(type)
+  );
 }
 
 export function countStemBlanks(stem: string): number {
@@ -109,6 +118,53 @@ export function gradeFillBlankQuestion(
   return { allCorrect, perBlank, expected };
 }
 
+export function normalizeMatchingSubQuestions(
+  question: Pick<Question, 'subQuestions' | 'correctAnswers'>
+): MatchingSubQuestion[] {
+  if (!Array.isArray(question.subQuestions)) return [];
+  return question.subQuestions
+    .map((sq, idx) => {
+      const rawAns =
+        (typeof sq?.answer === 'string' && sq.answer.trim()) ||
+        (Array.isArray(question.correctAnswers) &&
+        typeof question.correctAnswers[idx] === 'string'
+          ? question.correctAnswers[idx]
+          : '');
+      const letterMatch = rawAns.toUpperCase().match(/[A-Z]/);
+      return {
+        id:
+          typeof sq?.id === 'string' && sq.id.trim()
+            ? sq.id.trim()
+            : `sub-${idx + 1}`,
+        stem: typeof sq?.stem === 'string' ? sq.stem.trim() : '',
+        answer: letterMatch ? letterMatch[0] : '',
+        explanation:
+          typeof sq?.explanation === 'string' && sq.explanation.trim()
+            ? sq.explanation.trim()
+            : undefined,
+      };
+    })
+    .filter((sq) => Boolean(sq.stem));
+}
+
+export function gradeMatchingQuestion(
+  question: Pick<Question, 'subQuestions' | 'correctAnswers'>,
+  userSelections: string[]
+): {
+  allCorrect: boolean;
+  perSub: boolean[];
+  expected: string[];
+} {
+  const subs = normalizeMatchingSubQuestions(question);
+  const expected = subs.map((sq) => sq.answer.trim().toUpperCase());
+  const perSub = expected.map((exp, idx) => {
+    const picked = (userSelections[idx] ?? '').trim().toUpperCase();
+    return Boolean(exp) && picked === exp;
+  });
+  const allCorrect = perSub.length > 0 && perSub.every(Boolean);
+  return { allCorrect, perSub, expected };
+}
+
 /**
  * Checks whether the user's selected option keys or fill-in-the-blank responses match the correct answers.
  * For subjective questions ('term' | 'short' | 'case'), grading uses explicit self-assessment via `selfAssessedCorrect`.
@@ -120,6 +176,9 @@ export function gradeQuestion(
 ): boolean {
   if (isSubjectiveQuestion(question.type)) {
     return Boolean(selfAssessedCorrect);
+  }
+  if (isMatchingQuestion(question.type)) {
+    return gradeMatchingQuestion(question, selectedKeys).allCorrect;
   }
   if (isFillBlankQuestion(question.type)) {
     return gradeFillBlankQuestion(question, selectedKeys).allCorrect;
@@ -152,6 +211,20 @@ export function isActiveWrongProgress(progress?: QuestionProgress): boolean {
 
 export function getWrongTimestamp(progress?: QuestionProgress): number {
   if (!progress) return 0;
+  if (typeof progress.lastWrongAt === 'number' && progress.lastWrongAt > 0) {
+    return progress.lastWrongAt;
+  }
+  if (typeof progress.lastAnsweredAt === 'number' && progress.lastAnsweredAt > 0) {
+    return progress.lastAnsweredAt;
+  }
+  return 0;
+}
+
+export function getFirstWrongTimestamp(progress?: QuestionProgress): number {
+  if (!progress) return 0;
+  if (typeof progress.firstWrongAt === 'number' && progress.firstWrongAt > 0) {
+    return progress.firstWrongAt;
+  }
   if (typeof progress.lastWrongAt === 'number' && progress.lastWrongAt > 0) {
     return progress.lastWrongAt;
   }
@@ -199,6 +272,8 @@ export function recordAttempt(
     userNote?: string;
     timestamp?: number;
     streakAfterAttempt?: number;
+    /** When true (e.g. wrong-book drill), keep existing state.lastQuestionId untouched */
+    skipLastQuestionId?: boolean;
   }
 ): UserStudyState {
   const now = options?.timestamp ?? Date.now();
@@ -217,14 +292,20 @@ export function recordAttempt(
     nextInWrongBook = false;
     nextWrongClearStreak = 0;
   } else if (typeof options?.wrongClearThreshold === 'number') {
-    const threshold = Math.max(1, Math.round(options.wrongClearThreshold));
-    const candidateStreak = prevClearStreak + 1;
-    if (candidateStreak >= threshold) {
-      nextInWrongBook = false;
-      nextWrongClearStreak = 0;
-    } else {
+    const rawThreshold = Math.round(options.wrongClearThreshold);
+    if (rawThreshold <= 0) {
+      // 0 = 仅手动移除（永不自动移出错题本）
       nextInWrongBook = true;
-      nextWrongClearStreak = candidateStreak;
+      nextWrongClearStreak = prevClearStreak + 1;
+    } else {
+      const candidateStreak = prevClearStreak + 1;
+      if (candidateStreak >= rawThreshold) {
+        nextInWrongBook = false;
+        nextWrongClearStreak = 0;
+      } else {
+        nextInWrongBook = true;
+        nextWrongClearStreak = candidateStreak;
+      }
     }
   } else {
     nextInWrongBook = options?.clearWrongOnCorrect ? false : wasInWrongBook;
@@ -238,6 +319,11 @@ export function recordAttempt(
     : Boolean(prev?.archived);
   const nextArchivedAt = nextArchived ? prev?.archivedAt : undefined;
   const nextLastWrongAt = !isCorrect ? now : prev?.lastWrongAt;
+  const nextFirstWrongAt = !nextInWrongBook
+    ? undefined
+    : !isCorrect && (!wasInWrongBook || !prev?.firstWrongAt)
+    ? now
+    : prev?.firstWrongAt ?? (!isCorrect ? now : undefined);
 
   const updated: QuestionProgress = {
     questionId: question.id,
@@ -250,6 +336,7 @@ export function recordAttempt(
     userNote: options?.userNote !== undefined ? options.userNote : prev?.userNote,
     lastAnsweredAt: now,
     lastWrongAt: nextLastWrongAt,
+    firstWrongAt: nextFirstWrongAt,
     archived: nextArchived,
     archivedAt: nextArchivedAt,
     wrongClearStreak: nextWrongClearStreak,
@@ -276,7 +363,9 @@ export function recordAttempt(
 
   return {
     ...state,
-    lastQuestionId: question.id,
+    lastQuestionId: options?.skipLastQuestionId
+      ? state.lastQuestionId
+      : question.id,
     progressById: {
       ...state.progressById,
       [question.id]: updated,
@@ -376,15 +465,15 @@ export function computeOverallStats(
 
   for (const q of questions) {
     const p = state.progressById[q.id];
+    if (p && isActiveWrongProgress(p)) {
+      wrongActiveCount += 1;
+    }
     if (p && p.attempts > 0) {
       practicedCount += 1;
       totalAttempts += p.attempts;
       totalCorrectAttempts += p.correctCount;
       if (p.lastCorrect && !isActiveWrongProgress(p)) {
         masteredCount += 1;
-      }
-      if (isActiveWrongProgress(p)) {
-        wrongActiveCount += 1;
       }
     }
   }
@@ -422,15 +511,15 @@ export function computeChapterStats(
 
     for (const q of chapterQuestions) {
       const p = state.progressById[q.id];
+      if (p && isActiveWrongProgress(p)) {
+        wrongActive += 1;
+      }
       if (p && p.attempts > 0) {
         practiced += 1;
         attempts += p.attempts;
         correctAttempts += p.correctCount;
         if (p.lastCorrect && !isActiveWrongProgress(p)) {
           mastered += 1;
-        }
-        if (isActiveWrongProgress(p)) {
-          wrongActive += 1;
         }
       }
     }
@@ -451,6 +540,8 @@ export function computeChapterStats(
 export interface QuestionFilter {
   chapterId?: ChapterId | 'all';
   type?: QuestionType | 'all';
+  /** Multi-select question types; empty array means all types */
+  types?: QuestionType[];
   query?: string;
   onlyWrong?: boolean;
   onlyBookmarked?: boolean;
@@ -468,7 +559,11 @@ export function filterQuestions(
     if (filter.chapterId && filter.chapterId !== 'all' && q.chapterId !== filter.chapterId) {
       return false;
     }
-    if (filter.type && filter.type !== 'all' && q.type !== filter.type) {
+    if (Array.isArray(filter.types)) {
+      if (filter.types.length > 0 && !filter.types.includes(q.type)) {
+        return false;
+      }
+    } else if (filter.type && filter.type !== 'all' && q.type !== filter.type) {
       return false;
     }
     if (filter.onlyWrong && !isActiveWrongProgress(state.progressById[q.id])) {
@@ -488,6 +583,11 @@ export function filterQuestions(
         q.answerSummary,
         q.explanation,
         ...(q.options?.map((o) => o.text) ?? []),
+        ...(q.subQuestions?.flatMap((sq) => [
+          sq.stem,
+          sq.answer,
+          sq.explanation ?? '',
+        ]) ?? []),
         ...(q.answers?.flat() ?? []),
       ]
         .join(' ')
@@ -506,6 +606,8 @@ export function getQuestionTypeLabel(type: QuestionType): string {
       return '单选题';
     case 'multiple':
       return '多选题';
+    case 'matching':
+      return '配伍题';
     case 'fill_blank':
       return '填空题';
     case 'term':
@@ -522,6 +624,59 @@ export function formatDuration(seconds: number): string {
   const mins = Math.floor(safe / 60);
   const secs = safe % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+const STRUCTURED_LINE_START_RE =
+  /^(?:\d+[\.、\)）]|[（(]\d+[）)]|[①②③④⑤⑥⑦⑧⑨⑩]|[A-H][\.、\)）]|[•·\-—]\s+|注[：:]|提示[：:]|问题[：:]|试问[：:]|表\s*\d+|检查结果[：:]|实验室检查[：:])/;
+
+/**
+ * Formats a question stem for natural full-width line flow:
+ * - Preserves intentional double-newline (\n\n) paragraph breaks.
+ * - Preserves intentional single-newline breaks before structured list/sub-item markers or tabular lines.
+ * - Collapses accidental isolated single newlines (common in PDF/PPT imported stems) without adding awkward spaces inside CJK text.
+ */
+export function formatStemForDisplay(
+  stem: string,
+  type?: QuestionType
+): string {
+  if (!stem) return '';
+  const normalized = stem.replace(/\r\n?/g, '\n').trim();
+  if (!normalized.includes('\n')) return normalized;
+
+  const isMultiLineFriendly = type === 'case' || type === 'short';
+
+  return normalized
+    .split(/\n{2,}/)
+    .map((paragraph) => {
+      const lines = paragraph
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+      if (lines.length <= 1) return lines[0] ?? '';
+
+      let out = lines[0];
+      for (let i = 1; i < lines.length; i += 1) {
+        const prev = lines[i - 1];
+        const curr = lines[i];
+        const keepNewline =
+          STRUCTURED_LINE_START_RE.test(curr) ||
+          (isMultiLineFriendly &&
+            (prev.includes('|') ||
+              curr.includes('|') ||
+              prev.includes('\t') ||
+              curr.includes('\t')));
+        if (keepNewline) {
+          out += `\n${curr}`;
+        } else {
+          const needsSpace =
+            /[A-Za-z0-9.,;:!?)]$/.test(prev) && /^[A-Za-z0-9(]/.test(curr);
+          out += needsSpace ? ` ${curr}` : curr;
+        }
+      }
+      return out;
+    })
+    .filter((p) => p.length > 0)
+    .join('\n\n');
 }
 
 export function selectMockExamQuestions(
@@ -612,11 +767,15 @@ export function getInitialQuestionViewState(
     Boolean(progress && progress.attempts > 0);
 
   const isFill = isFillBlankQuestion(question.type);
+  const isMatching = isMatchingQuestion(question.type);
   const blankCount = isFill ? normalizeFillBlankAnswers(question).length : 0;
+  const subCount = isMatching ? normalizeMatchingSubQuestions(question).length : 0;
 
   if (shouldRestore && progress) {
     const restoredSelected = isFill
       ? Array.from({ length: blankCount }, (_, i) => progress.lastSelected[i] ?? '')
+      : isMatching
+      ? Array.from({ length: subCount }, (_, i) => progress.lastSelected[i] ?? '')
       : [...progress.lastSelected];
     return {
       selectedKeys: restoredSelected,
@@ -628,7 +787,11 @@ export function getInitialQuestionViewState(
   }
 
   return {
-    selectedKeys: isFill ? Array.from({ length: blankCount }, () => '') : [],
+    selectedKeys: isFill
+      ? Array.from({ length: blankCount }, () => '')
+      : isMatching
+      ? Array.from({ length: subCount }, () => '')
+      : [],
     submitted: false,
     lastResult: null,
     caseAnswerRevealed: false,
@@ -637,15 +800,155 @@ export function getInitialQuestionViewState(
 }
 
 /**
- * Clears all answered/wrong question marks so the user can do a fresh pass,
- * while preserving bookmarked questions and mock exam history.
+ * Clears current-round answered marks so the user can do a fresh pass,
+ * while strictly preserving wrong-book records (active & archived), notes,
+ * bookmarks, mock exam history, and daily history.
  */
 export function resetAnswerMarks(state: UserStudyState): UserStudyState {
+  const nextProgressById: Record<string, QuestionProgress> = {};
+  for (const [id, prog] of Object.entries(state.progressById)) {
+    if (!prog) continue;
+    if (prog.inWrongBook || prog.archived) {
+      nextProgressById[id] = {
+        ...prog,
+        attempts: 0,
+        correctCount: 0,
+        lastCorrect: false,
+        lastSelected: [],
+        lastAnsweredAt: 0,
+      };
+    } else if (prog.userNote && prog.userNote.trim()) {
+      nextProgressById[id] = {
+        ...prog,
+        attempts: 0,
+        correctCount: 0,
+        wrongCount: 0,
+        lastCorrect: false,
+        lastSelected: [],
+        lastAnsweredAt: 0,
+      };
+    }
+  }
   return {
     ...state,
-    progressById: {},
+    progressById: nextProgressById,
     lastQuestionId: null,
   };
+}
+
+export type WrongBookSortKey = 'order' | 'wrongCount' | 'recent';
+
+export const DEFAULT_WRONG_SORT_BY: WrongBookSortKey = 'order';
+
+export const WRONG_BOOK_SORT_OPTIONS: ReadonlyArray<{
+  id: WrongBookSortKey;
+  label: string;
+}> = [
+  { id: 'order', label: '按题号' },
+  { id: 'wrongCount', label: '出错最多' },
+  { id: 'recent', label: '最早出错' },
+] as const;
+
+export function normalizeWrongSortBy(raw: unknown): WrongBookSortKey {
+  if (raw === 'order') return 'order';
+  if (raw === 'wrongCount' || raw === 'most_wrong') return 'wrongCount';
+  if (raw === 'recent' || raw === 'earliest') return 'recent';
+  return DEFAULT_WRONG_SORT_BY;
+}
+
+export function normalizeWrongTimeRange(raw: unknown): WrongTimeRange {
+  if (raw === 'today' || raw === '7d' || raw === 'earlier' || raw === 'all') {
+    return raw;
+  }
+  return 'all';
+}
+
+export function normalizeWrongArchiveTab(raw: unknown): 'active' | 'archived' {
+  return raw === 'archived' ? 'archived' : 'active';
+}
+
+export interface WrongBookQueueFilterOptions {
+  archiveTab: 'active' | 'archived';
+  timeRange: WrongTimeRange;
+  chapterId: ChapterId | 'all';
+  tag: string | 'all';
+  onlyWithNotes: boolean;
+  /** Precomputed set of question IDs that currently have non-empty pitfall notes */
+  questionIdsWithNotes?: ReadonlySet<string>;
+  sortBy: WrongBookSortKey;
+  now?: number;
+}
+
+export function getWrongQuestionTag(question: Question): string {
+  const kp = (question.keyPoint ?? '').trim();
+  if (kp) return kp;
+  const ch = (question.chapterLabel ?? '').trim();
+  if (ch) return ch;
+  return '综合考点';
+}
+
+/**
+ * Pure comparator for wrong-book sorting with deterministic question-order tie-breaking.
+ */
+export function compareWrongEntries(
+  a: { question: Question; progress?: QuestionProgress },
+  b: { question: Question; progress?: QuestionProgress },
+  sortBy: WrongBookSortKey
+): number {
+  const safeSort = normalizeWrongSortBy(sortBy);
+  if (safeSort === 'wrongCount') {
+    const diff = (b.progress?.wrongCount ?? 0) - (a.progress?.wrongCount ?? 0);
+    if (diff !== 0) return diff;
+    return a.question.order - b.question.order;
+  }
+  if (safeSort === 'recent') {
+    const rawA = getFirstWrongTimestamp(a.progress);
+    const rawB = getFirstWrongTimestamp(b.progress);
+    const tsA = rawA > 0 ? rawA : Number.MAX_SAFE_INTEGER;
+    const tsB = rawB > 0 ? rawB : Number.MAX_SAFE_INTEGER;
+    const tsDiff = tsA - tsB;
+    if (tsDiff !== 0) return tsDiff;
+    return a.question.order - b.question.order;
+  }
+  return a.question.order - b.question.order;
+}
+
+/**
+ * Pure filter & sort helper shared by WrongBookView, Kaoshibao Wrong-Book mode, Practice drill, and unit tests.
+ */
+export function filterAndSortWrongQuestions(
+  questions: Question[],
+  state: UserStudyState,
+  options: WrongBookQueueFilterOptions
+): Question[] {
+  const now = options.now ?? Date.now();
+  const matched: Array<{ question: Question; progress: QuestionProgress }> = [];
+
+  for (const q of questions) {
+    const p = state.progressById[q.id];
+    if (!p || !p.inWrongBook) continue;
+    const isArchived = Boolean(p.archived);
+    if (options.archiveTab === 'active' && isArchived) continue;
+    if (options.archiveTab === 'archived' && !isArchived) continue;
+    if (!matchesWrongTimeRange(p, options.timeRange, now)) continue;
+    if (options.chapterId !== 'all' && q.chapterId !== options.chapterId) {
+      continue;
+    }
+    if (options.tag !== 'all' && getWrongQuestionTag(q) !== options.tag) {
+      continue;
+    }
+    if (options.onlyWithNotes) {
+      const hasNote =
+        Boolean(options.questionIdsWithNotes?.has(q.id)) ||
+        Boolean(p.userNote && p.userNote.trim());
+      if (!hasNote) continue;
+    }
+    matched.push({ question: q, progress: p });
+  }
+
+  matched.sort((a, b) => compareWrongEntries(a, b, options.sortBy));
+
+  return matched.map((item) => item.question);
 }
 
 export interface DailyTrendPoint {

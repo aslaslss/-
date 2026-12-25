@@ -1,6 +1,7 @@
 import type {
   AiProviderConfig,
   ChapterInfo,
+  MatchingSubQuestion,
   ParsedDraftQuestion,
   Question,
   QuestionBank,
@@ -10,8 +11,10 @@ import type {
 import { getQuestionTypeLabel } from './quizLogic';
 import {
   formatFillBlankSummary,
+  formatMatchingAnswerSummary,
   normalizeCorrectAnswers,
   normalizeFillBlankAnswersRaw,
+  normalizeMatchingSubQuestionsRaw,
   normalizeOptions,
   normalizeType,
   tryParseJsonArray,
@@ -20,7 +23,8 @@ import {
   MISSING_GEMINI_KEY_ERROR,
   callGeminiGenerateContent,
   isGeminiKeyMissingError,
-  resolveEffectiveGeminiModel,
+  isGeminiProviderMode,
+  resolveGeminiExecutionConfig,
 } from './geminiClient';
 import { buildQuestionRepairPrompt } from './aiPrompts';
 
@@ -30,6 +34,7 @@ export interface RepairQuestionInput {
   chapterLabel: string;
   stem: string;
   options: QuestionOption[];
+  subQuestions?: MatchingSubQuestion[];
   correctAnswers: string[];
   answers?: string[][];
   answerSummary: string;
@@ -46,6 +51,7 @@ export interface RepairedQuestionSuggestion {
   chapterLabel: string;
   stem: string;
   options: QuestionOption[];
+  subQuestions?: MatchingSubQuestion[];
   correctAnswers: string[];
   answers?: string[][];
   answerSummary: string;
@@ -73,7 +79,7 @@ export interface BankRepairSnapshot {
 }
 
 const REPAIR_SNAPSHOT_PREFIX = 'medstats_repair_snapshot_v1_';
-const REQUEST_TIMEOUT_MS = 60_000;
+const REQUEST_TIMEOUT_MS = 120_000;
 
 function makeCopyId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random()
@@ -91,6 +97,9 @@ export function questionToRepairInput(
     chapterLabel: q.chapterLabel,
     stem: q.stem,
     options: q.options ? q.options.map((o) => ({ ...o })) : [],
+    subQuestions: q.subQuestions
+      ? q.subQuestions.map((sq) => ({ ...sq }))
+      : undefined,
     correctAnswers: [...q.correctAnswers],
     answers: q.answers ? q.answers.map((syns) => [...syns]) : undefined,
     answerSummary: q.answerSummary,
@@ -111,6 +120,9 @@ export function draftToRepairInput(
     chapterLabel: d.chapterLabel,
     stem: d.stem,
     options: d.options ? d.options.map((o) => ({ ...o })) : [],
+    subQuestions: d.subQuestions
+      ? d.subQuestions.map((sq) => ({ ...sq }))
+      : undefined,
     correctAnswers: [...d.correctAnswers],
     answers: d.answers ? d.answers.map((syns) => [...syns]) : undefined,
     answerSummary: d.answerSummary,
@@ -124,6 +136,18 @@ export function draftToRepairInput(
 function formatOptionsForDiff(options?: QuestionOption[]): string {
   if (!options || options.length === 0) return '（无选项）';
   return options.map((o) => `${o.key}. ${o.text}`).join('\n');
+}
+
+function formatSubQuestionsForDiff(subs?: MatchingSubQuestion[]): string {
+  if (!subs || subs.length === 0) return '（无小题）';
+  return subs
+    .map(
+      (sq, idx) =>
+        `${idx + 1}. ${sq.stem} [答案:${sq.answer || '?'}]${
+          sq.explanation ? ` (${sq.explanation})` : ''
+        }`
+    )
+    .join('\n');
 }
 
 function formatAnswersForDiff(answers?: string[][]): string {
@@ -140,6 +164,7 @@ export function computeQuestionFieldDiffs(
     | 'chapterLabel'
     | 'stem'
     | 'options'
+    | 'subQuestions'
     | 'correctAnswers'
     | 'answers'
     | 'answerSummary'
@@ -184,15 +209,33 @@ export function computeQuestionFieldDiffs(
     beforeOpts !== afterOpts &&
     (before.type === 'single' ||
       before.type === 'multiple' ||
+      before.type === 'matching' ||
       after.type === 'single' ||
-      after.type === 'multiple')
+      after.type === 'multiple' ||
+      after.type === 'matching')
   ) {
     diffs.push({
       field: 'options',
-      label: '选项',
+      label:
+        before.type === 'matching' || after.type === 'matching'
+          ? '共用备选答案'
+          : '选项',
       before: beforeOpts,
       after: afterOpts,
     });
+  }
+
+  if (before.type === 'matching' || after.type === 'matching') {
+    const beforeSubs = formatSubQuestionsForDiff(before.subQuestions);
+    const afterSubs = formatSubQuestionsForDiff(after.subQuestions);
+    if (beforeSubs !== afterSubs) {
+      diffs.push({
+        field: 'subQuestions',
+        label: '配伍小题',
+        before: beforeSubs,
+        after: afterSubs,
+      });
+    }
   }
 
   const beforeCorrect = [...before.correctAnswers].sort().join('、');
@@ -291,26 +334,50 @@ export function parseRepairQuestionsResponse(
         : orig.stem;
 
     const options = normalizeOptions(rec.options ?? orig.options);
+    const prelimSubs = normalizeMatchingSubQuestionsRaw(
+      rec.subQuestions ?? orig.subQuestions,
+      options
+    );
     const prelimCorrect = normalizeCorrectAnswers(
       rec.correctAnswers ?? orig.correctAnswers,
       options,
-      'multiple'
+      prelimSubs.length > 0 ? 'matching' : 'multiple'
     );
     const hasFill = Array.isArray(rec.answers) && rec.answers.length > 0;
     const type = normalizeType(
       rec.type ?? orig.type,
       options,
       prelimCorrect,
-      hasFill || orig.type === 'fill_blank'
+      hasFill || orig.type === 'fill_blank',
+      prelimSubs.length > 0 || orig.type === 'matching'
     );
     const isObj = type === 'single' || type === 'multiple';
+    const isMatching = type === 'matching';
     const isFill = type === 'fill_blank';
-    const finalOptions = isObj ? options : [];
-    const correctAnswers = normalizeCorrectAnswers(
-      rec.correctAnswers ?? orig.correctAnswers,
-      finalOptions,
-      type
-    );
+    const finalOptions = isObj || isMatching ? options : [];
+    const fallbackMatchingAnswers = isMatching
+      ? normalizeCorrectAnswers(
+          rec.correctAnswers ?? orig.correctAnswers,
+          finalOptions,
+          'matching'
+        )
+      : [];
+    const subQuestions = isMatching
+      ? normalizeMatchingSubQuestionsRaw(
+          rec.subQuestions ?? orig.subQuestions,
+          finalOptions,
+          fallbackMatchingAnswers
+        )
+      : undefined;
+    const correctAnswers = isMatching
+      ? subQuestions && subQuestions.length > 0
+        ? subQuestions.map((sq) => sq.answer)
+        : fallbackMatchingAnswers
+      : normalizeCorrectAnswers(
+          rec.correctAnswers ?? orig.correctAnswers,
+          finalOptions,
+          type
+        );
     const fillAnswers = isFill
       ? normalizeFillBlankAnswersRaw(
           rec.answers ?? orig.answers,
@@ -329,7 +396,9 @@ export function parseRepairQuestionsResponse(
     let answerSummary =
       typeof rec.answerSummary === 'string' ? rec.answerSummary.trim() : '';
     if (!answerSummary) {
-      if (isObj && correctAnswers.length > 0) {
+      if (isMatching && subQuestions && subQuestions.length > 0) {
+        answerSummary = formatMatchingAnswerSummary(subQuestions);
+      } else if (isObj && correctAnswers.length > 0) {
         if (correctAnswers.length === 1) {
           const matched = finalOptions.find((o) => o.key === correctAnswers[0]);
           answerSummary = matched
@@ -369,6 +438,7 @@ export function parseRepairQuestionsResponse(
       chapterLabel,
       stem,
       options: finalOptions,
+      subQuestions,
       correctAnswers,
       answers: fillAnswers,
       answerSummary,
@@ -404,9 +474,9 @@ export async function callRepairQuestionsApi(params: {
     signal,
   } = params;
 
-  if (aiConfig.provider === 'builtin') {
-    const apiKey = (aiConfig.geminiApiKey ?? '').trim();
-    if (!apiKey) {
+  if (isGeminiProviderMode(aiConfig.provider)) {
+    const execCfg = resolveGeminiExecutionConfig(aiConfig);
+    if (!execCfg.useSiteFree && !execCfg.apiKey) {
       throw new Error(MISSING_GEMINI_KEY_ERROR);
     }
     const systemInstruction = buildQuestionRepairPrompt(
@@ -419,14 +489,15 @@ export async function callRepairQuestionsApi(params: {
     )}`;
     const runGeminiOnce = async () => {
       const { text, truncated } = await callGeminiGenerateContent({
-        apiKey,
-        model: resolveEffectiveGeminiModel(aiConfig),
-        preferProxy: aiConfig.geminiUseProxy !== false,
+        apiKey: execCfg.apiKey,
+        model: execCfg.model,
+        preferProxy: execCfg.preferProxy,
+        useSiteFree: execCfg.useSiteFree,
         systemInstruction,
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
         generationConfig: {
           temperature: 0.15,
-          maxOutputTokens: 8192,
+          maxOutputTokens: 32768,
           responseMimeType: 'application/json',
         },
         signal,
@@ -549,19 +620,21 @@ export function applySuggestionToDraft(
   draft: ParsedDraftQuestion,
   suggestion: RepairedQuestionSuggestion
 ): ParsedDraftQuestion {
+  const hasOpts =
+    suggestion.type === 'single' ||
+    suggestion.type === 'multiple' ||
+    suggestion.type === 'matching';
   return {
     ...draft,
     type: suggestion.type,
     chapterLabel: suggestion.chapterLabel,
     stem: suggestion.stem,
-    options:
-      suggestion.type === 'single' || suggestion.type === 'multiple'
-        ? suggestion.options.map((o) => ({ ...o }))
-        : [],
-    correctAnswers:
-      suggestion.type === 'single' || suggestion.type === 'multiple'
-        ? [...suggestion.correctAnswers]
-        : [],
+    options: hasOpts ? suggestion.options.map((o) => ({ ...o })) : [],
+    subQuestions:
+      suggestion.type === 'matching'
+        ? suggestion.subQuestions?.map((sq) => ({ ...sq }))
+        : undefined,
+    correctAnswers: hasOpts ? [...suggestion.correctAnswers] : [],
     answers:
       suggestion.type === 'fill_blank'
         ? suggestion.answers?.map((syns) => [...syns])
@@ -618,6 +691,7 @@ export function applyQuestionRepairsToBank(
 
     const targetChapter = resolveChapter(fix.chapterLabel, q.chapterId);
     const isObj = fix.type === 'single' || fix.type === 'multiple';
+    const isMatching = fix.type === 'matching';
     const isFill = fix.type === 'fill_blank';
 
     return {
@@ -626,8 +700,12 @@ export function applyQuestionRepairsToBank(
       chapterId: targetChapter.id,
       chapterLabel: targetChapter.title,
       stem: fix.stem.trim(),
-      options: isObj ? fix.options.map((o) => ({ ...o })) : undefined,
-      correctAnswers: isObj ? [...fix.correctAnswers] : [],
+      options:
+        isObj || isMatching ? fix.options.map((o) => ({ ...o })) : undefined,
+      subQuestions: isMatching
+        ? fix.subQuestions?.map((sq) => ({ ...sq }))
+        : undefined,
+      correctAnswers: isObj || isMatching ? [...fix.correctAnswers] : [],
       answers: isFill
         ? fix.answers?.map((syns) => [...syns])
         : undefined,
@@ -667,6 +745,9 @@ export function cloneBankAsEditableCopy(
     questions: bank.questions.map((q) => ({
       ...q,
       options: q.options ? q.options.map((o) => ({ ...o })) : undefined,
+      subQuestions: q.subQuestions
+        ? q.subQuestions.map((sq) => ({ ...sq }))
+        : undefined,
       correctAnswers: [...q.correctAnswers],
       answers: q.answers ? q.answers.map((syns) => [...syns]) : undefined,
     })),
@@ -687,6 +768,9 @@ export function saveBankRepairSnapshot(
       questions: bank.questions.map((q) => ({
         ...q,
         options: q.options ? q.options.map((o) => ({ ...o })) : undefined,
+        subQuestions: q.subQuestions
+          ? q.subQuestions.map((sq) => ({ ...sq }))
+          : undefined,
         correctAnswers: [...q.correctAnswers],
         answers: q.answers ? q.answers.map((syns) => [...syns]) : undefined,
       })),

@@ -24,8 +24,11 @@ import type {
 } from '../types/quiz';
 import {
   filterQuestions,
+  formatStemForDisplay,
   getQuestionTypeLabel,
+  isMatchingQuestion,
   normalizeFillBlankAnswers,
+  normalizeMatchingSubQuestions,
 } from '../utils/quizLogic';
 import { BankAuditModal } from './BankAuditModal';
 import {
@@ -37,6 +40,10 @@ import {
   useQuestionNotesMap,
 } from '../utils/questionNotesStore';
 import { QuestionNoteCard } from './QuestionNoteCard';
+import {
+  loadQuestionBankViewFilters,
+  saveQuestionBankViewFilters,
+} from '../utils/storage';
 
 interface QuestionBankViewProps {
   bank: QuestionBank;
@@ -86,14 +93,46 @@ export function QuestionBankView({
   onOpenAiTargetedQuiz,
 }: QuestionBankViewProps) {
   const notesMap = useQuestionNotesMap();
-  const [chapterFilter, setChapterFilter] = useState<ChapterId | 'all'>('all');
-  const [typeFilter, setTypeFilter] = useState<QuestionType | 'all'>('all');
-  const [onlyBookmarked, setOnlyBookmarked] = useState(false);
+  const validChapterIds = useMemo(
+    () => new Set(chapters.map((ch) => ch.id)),
+    [chapters]
+  );
+  const initialFilters = useMemo(
+    () => loadQuestionBankViewFilters(bank.id, validChapterIds),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bank.id]
+  );
+  const [chapterFilter, setChapterFilter] = useState<ChapterId | 'all'>(
+    initialFilters.chapterFilter
+  );
+  const [typeFilter, setTypeFilter] = useState<QuestionType | 'all'>(
+    initialFilters.typeFilter
+  );
+  const [onlyBookmarked, setOnlyBookmarked] = useState(
+    initialFilters.onlyBookmarked
+  );
   const [query, setQuery] = useState('');
-  const [showAllAnswers, setShowAllAnswers] = useState(true);
+  const [showAllAnswers, setShowAllAnswers] = useState(
+    initialFilters.showAllAnswers
+  );
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const [noteOpenIds, setNoteOpenIds] = useState<Record<string, boolean>>({});
   const [auditModalOpen, setAuditModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (chapterFilter !== 'all' && !validChapterIds.has(chapterFilter)) {
+      setChapterFilter('all');
+    }
+  }, [chapterFilter, validChapterIds]);
+
+  useEffect(() => {
+    saveQuestionBankViewFilters(bank.id, {
+      showAllAnswers,
+      onlyBookmarked,
+      typeFilter,
+      chapterFilter,
+    });
+  }, [bank.id, showAllAnswers, onlyBookmarked, typeFilter, chapterFilter]);
 
   useEffect(() => {
     if (initialAuditOpenNonce > 0) {
@@ -287,6 +326,7 @@ export function QuestionBankView({
             <option value="all">全部题型</option>
             <option value="single">单选题</option>
             <option value="multiple">多选题</option>
+            <option value="matching">配伍题</option>
             <option value="fill_blank">填空题</option>
             <option value="term">名词解释</option>
             <option value="short">简答题</option>
@@ -441,11 +481,11 @@ export function QuestionBankView({
                         </div>
                       </div>
 
-                      <h3 className="text-base font-semibold text-ink leading-relaxed whitespace-pre-line">
-                        {q.stem}
+                      <h3 className="text-base font-semibold text-ink leading-relaxed whitespace-pre-line break-words [text-wrap:normal]">
+                        {formatStemForDisplay(q.stem, q.type)}
                       </h3>
 
-                      {q.options && (
+                      {!isMatchingQuestion(q.type) && q.options && (
                         <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 text-sm text-ink-2 pt-1">
                           {q.options.map((opt) => {
                             const highlight =
@@ -473,6 +513,48 @@ export function QuestionBankView({
                             );
                           })}
                         </ul>
+                      )}
+
+                      {isMatchingQuestion(q.type) && (
+                        <div className="space-y-2.5 pt-1">
+                          {q.options && q.options.length > 0 && (
+                            <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-sm text-ink-2">
+                              {q.options.map((opt) => (
+                                <li
+                                  key={opt.key}
+                                  className="px-2.5 py-1.5 rounded-lg bg-elevated border border-line-soft"
+                                >
+                                  <span className="font-mono font-semibold text-brand-text mr-1.5">
+                                    {opt.key}.
+                                  </span>
+                                  {opt.text}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          <ol className="space-y-1.5 text-sm text-ink">
+                            {normalizeMatchingSubQuestions(q).map(
+                              (sq, subIdx) => (
+                                <li
+                                  key={sq.id}
+                                  className="flex items-start justify-between gap-2 px-3 py-1.5 rounded-lg bg-elevated/60 border border-line-soft"
+                                >
+                                  <span>
+                                    <span className="font-mono font-semibold text-brand-text mr-1.5">
+                                      ({subIdx + 1})
+                                    </span>
+                                    {sq.stem}
+                                  </span>
+                                  {isAnswerVisible && (
+                                    <span className="font-mono font-semibold text-ok-text text-xs shrink-0">
+                                      答案：{sq.answer}
+                                    </span>
+                                  )}
+                                </li>
+                              )
+                            )}
+                          </ol>
+                        </div>
                       )}
 
                       {!isAnswerVisible ? (

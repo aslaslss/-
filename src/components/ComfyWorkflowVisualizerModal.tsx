@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   ChevronDown,
@@ -19,6 +20,7 @@ import {
   isComfyConnectionInput,
   validateComfyWorkflowFormat,
 } from '../services/comfyuiImageService';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 export interface ComfyWorkflowVisualizerModalProps {
   isOpen: boolean;
@@ -485,6 +487,7 @@ export const ComfyWorkflowVisualizerModal: React.FC<
   onSaveWorkflowJson,
   onClose,
 }) => {
+  useBodyScrollLock(isOpen);
   const [workflow, setWorkflow] = useState<ComfyApiWorkflow>({});
   const [parseError, setParseError] = useState<string | null>(null);
   const [saveToast, setSaveToast] = useState<string | null>(null);
@@ -686,15 +689,17 @@ export const ComfyWorkflowVisualizerModal: React.FC<
     ? layout.nodes.find((n) => n.id === selectedNodeId) ?? null
     : null;
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <div
-      className="fixed inset-0 z-[90] bg-slate-950/90 backdrop-blur-md flex flex-col select-none"
+      className="fixed inset-0 z-[90] bg-slate-950/90 backdrop-blur-md flex flex-col select-none touch-none"
       role="dialog"
       aria-modal="true"
       aria-label="ComfyUI 工作流可视化节点编辑器"
     >
       {/* Top Toolbar */}
-      <div className="px-3 sm:px-5 py-2.5 bg-slate-900/95 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <div className="px-3 sm:px-5 py-2.5 bg-slate-900/95 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0 touch-none">
         <div className="flex items-center gap-2 min-w-0">
           <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-sm shadow-emerald-400/50 shrink-0" />
           <div className="min-w-0">
@@ -984,7 +989,7 @@ export const ComfyWorkflowVisualizerModal: React.FC<
           </div>
 
           {/* Drawer Body: Editable Non-Link Scalar Parameters */}
-          <div className="p-4 overflow-y-auto space-y-3.5">
+          <div className="p-4 flex-1 min-h-0 overflow-y-auto overscroll-y-contain space-y-3.5">
             {selectedLayoutNode.scalarKeys.length === 0 ? (
               <p className="text-xs text-slate-400">
                 该节点所有输入均为上游节点连线，无可调标量参数。
@@ -1061,7 +1066,7 @@ export const ComfyWorkflowVisualizerModal: React.FC<
                                 className="w-full h-8 pl-8 pr-2.5 text-xs text-white bg-slate-900 border border-slate-700 rounded-md focus:outline-none focus:border-indigo-400"
                               />
                             </div>
-                            <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
+                            <div className="max-h-40 min-h-0 overflow-y-auto overscroll-y-contain space-y-1 pr-1">
                               {filteredOptions.length === 0 ? (
                                 <p className="text-[11px] text-slate-400 py-2 text-center">
                                   未找到匹配项，也可在下方直接手动输入文件名
@@ -1327,6 +1332,7 @@ export const ComfyWorkflowVisualizerModal: React.FC<
           </div>
         </div>
       )}
-    </div>
+    </div>,
+    document.body
   );
 };

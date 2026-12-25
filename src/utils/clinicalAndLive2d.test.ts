@@ -24,6 +24,8 @@ import { MILKFROG_IDLE_AVATAR } from './appearanceDnaHelpers';
 import {
   BUILTIN_BANK_ID,
   BUILTIN_CLINICAL_BANK_ID,
+  BUILTIN_PHARMA_BANK_ID,
+  BUILTIN_PPT_BANK_ID,
   createBuiltinBanks,
   isBuiltinBankId,
 } from './storage';
@@ -106,16 +108,25 @@ test('clinical medicine questions grade accurately for single, multiple, and fil
   assert.equal(gradeQuestion(firstFill, canonicalInputs.map(() => '错误答案')), false);
 });
 
-test('built-in bank catalog prioritizes 临床医学概论 while keeping 医学统计学（内置）', () => {
+test('built-in bank catalog includes 临床医学概论, 临床药物治疗, and ppt题 while retiring 医学统计学', () => {
   const builtins = createBuiltinBanks();
-  assert.equal(builtins.length, 2);
+  assert.equal(builtins.length, 3);
   assert.equal(builtins[0].id, BUILTIN_CLINICAL_BANK_ID);
   assert.equal(builtins[0].name, '临床医学概论');
   assert.equal(builtins[0].questions.length, 141);
-  assert.equal(builtins[1].id, BUILTIN_BANK_ID);
-  assert.equal(builtins[1].questions.length, 75);
+  assert.equal(builtins[1].id, BUILTIN_PHARMA_BANK_ID);
+  assert.equal(builtins[1].name, '临床药物治疗');
+  assert.equal(builtins[1].questions.length, 113);
+  assert.equal(builtins[1].chapters.length, 39);
+  assert.equal(builtins[2].id, BUILTIN_PPT_BANK_ID);
+  assert.equal(builtins[2].name, 'ppt题');
+  assert.equal(builtins[2].questions.length, 84);
+  assert.equal(builtins[2].chapters.length, 28);
+
   assert.equal(isBuiltinBankId(BUILTIN_CLINICAL_BANK_ID), true);
-  assert.equal(isBuiltinBankId(BUILTIN_BANK_ID), true);
+  assert.equal(isBuiltinBankId(BUILTIN_PHARMA_BANK_ID), true);
+  assert.equal(isBuiltinBankId(BUILTIN_PPT_BANK_ID), true);
+  assert.equal(isBuiltinBankId(BUILTIN_BANK_ID), false);
   assert.equal(isBuiltinBankId('custom-bank-1'), false);
 });
 

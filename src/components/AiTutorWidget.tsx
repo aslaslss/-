@@ -48,6 +48,8 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
+import { computeMobileKeyboardViewport } from '../utils/mobileViewport';
 import type {
   ActivePracticeContext,
   ActiveTab,
@@ -60,6 +62,7 @@ import type {
   FeynmanGrade,
   MascotProportion,
   MascotViewMode,
+  OrbDockedEdge,
   OrbPosition,
   Question,
   UiTheme,
@@ -84,13 +87,20 @@ import {
   CASUAL_QUICK_ACTIONS,
   CHAT_QUICK_ACTIONS,
   CUSTOM_CHANNEL_PRESETS,
+  ORB_DOCK_PULL_OUT_THRESHOLD_PX,
+  ORB_EDGE_MARGIN_PX,
+  SITE_FREE_GEMINI_MODELS,
   TAVERN_SCENE_PRESETS,
   buildQuestionContextPayload,
   buildStudySnapshot,
+  clampDockedTabY,
   clampOrbPosition,
+  evaluateOrbEdgeDrag,
   formatGeminiModelDisplayName,
   getDefaultOrbPosition,
   getLocalTimePeriodContext,
+  getOrbBounds,
+  getOrbHorizontalBleedPx,
   parseFeynmanGrade,
   resolveTavernSceneText,
   type QuickActionConfig,
@@ -98,11 +108,16 @@ import {
 import {
   MISSING_GEMINI_KEY_ERROR,
   fetchGeminiAvailableModels,
+  fetchPublicGeminiStatus,
   isGeminiKeyMissingError,
+  isGeminiProviderMode,
   normalizeGeminiModelId,
   resolveEffectiveGeminiModel,
+  resolveGeminiExecutionConfig,
   streamGeminiGenerateContent,
   testGeminiConnection,
+  testSiteFreeGeminiConnection,
+  type PublicGeminiStatusInfo,
 } from '../utils/geminiClient';
 import { buildChatSystemInstruction } from '../utils/aiPrompts';
 import {
@@ -163,6 +178,8 @@ import {
 } from '../utils/tavernStore';
 import { playPatHead } from '../utils/soundEngine';
 
+let lastConsumedGlobalAutoActionNonce = 0;
+
 export interface AiAutoActionRequest {
   nonce: number;
   action: 'mnemonic' | 'feynman_start';
@@ -189,6 +206,7 @@ interface AiTutorWidgetProps {
   openRequestNonce: number;
   openPrefillPrompt?: string;
   autoActionRequest: AiAutoActionRequest | null;
+  onConsumeAutoActionRequest?: () => void;
   activeCharacter: CharacterCard;
   activeBond: CharacterBondState;
   intimacyLevelInfo: IntimacyLevelInfo;
@@ -217,6 +235,7 @@ interface AiTutorWidgetProps {
   onChangeMascotScale: (scale: number) => void;
   mascotReaction: MascotReactionEvent | null;
   suspendLive2d?: boolean;
+  hideFloatingOrb?: boolean;
 }
 
 const PET_WIDTH_DESKTOP = 104;
@@ -386,6 +405,11 @@ function getActionIcon(id: QuickActionConfig['id']) {
 }
 
 function getShortModelLabel(cfg: AiProviderConfig): string {
+  if (cfg.provider === 'site_free') {
+    return cfg.siteFreeModel === 'gemini-3.1-flash-lite'
+      ? '3.1 FL · 公共池'
+      : '3.5 FL · 公共池';
+  }
   if (cfg.provider === 'custom') {
     const name = cfg.customModel.trim();
     if (!name) return '自定义模型';
@@ -453,6 +477,7 @@ export function AiTutorWidget({
   openRequestNonce,
   openPrefillPrompt,
   autoActionRequest,
+  onConsumeAutoActionRequest,
   activeCharacter,
   activeBond,
   intimacyLevelInfo,
@@ -481,6 +506,7 @@ export function AiTutorWidget({
   onChangeMascotScale,
   mascotReaction,
   suspendLive2d = false,
+  hideFloatingOrb = false,
 }: AiTutorWidgetProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -561,6 +587,17 @@ export function AiTutorWidget({
   const [showCustomKey, setShowCustomKey] = useState(false);
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const geminiKeyInputRef = useRef<HTMLInputElement | null>(null);
+  const [testingSiteFreeConn, setTestingSiteFreeConn] = useState(false);
+  const [siteFreeFeedback, setSiteFreeFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+  const [publicPoolStatus, setPublicPoolStatus] =
+    useState<PublicGeminiStatusInfo | null>(null);
+  const [loadingPublicPoolStatus, setLoadingPublicPoolStatus] = useState(false);
+  const [liveCommentPoolHint, setLiveCommentPoolHint] = useState<string | null>(
+    null
+  );
   const [testingGeminiConn, setTestingGeminiConn] = useState(false);
   const [fetchingGeminiModels, setFetchingGeminiModels] = useState(false);
   const [geminiAvailableModels, setGeminiAvailableModels] = useState<string[]>([]);
@@ -611,6 +648,7 @@ export function AiTutorWidget({
     })
   );
   const isDesktopWindow = viewportSize.vw >= DESKTOP_WINDOW_BREAKPOINT;
+  useBodyScrollLock(isOpen && !isDesktopWindow);
 
   const [desktopRect, setDesktopRect] = useState<DesktopWindowRect>(() =>
     typeof window !== 'undefined'
@@ -651,6 +689,7 @@ export function AiTutorWidget({
     null
   );
   const composerFocusedRef = useRef(false);
+  const [isComposerFocused, setIsComposerFocused] = useState(false);
   const baselineViewportHeightRef = useRef<number>(
     typeof window !== 'undefined' ? window.innerHeight : 768
   );
@@ -678,29 +717,80 @@ export function AiTutorWidget({
     moved: boolean;
   } | null>(null);
 
-  // Draggable frameless pet position (persisted & clamped to viewport with 8px top safe edge)
+  // Draggable frameless pet position (persisted & clamped with true width/height + horizontal bleed)
+  const initialSavedOrb = useMemo(
+    () => (typeof window !== 'undefined' ? loadOrbPosition() : null),
+    []
+  );
+  const [dockedEdge, setDockedEdge] = useState<OrbDockedEdge | null>(() => {
+    const edge = initialSavedOrb?.dockedEdge;
+    return edge === 'left' || edge === 'right' ? edge : null;
+  });
+  const dockedEdgeRef = useRef<OrbDockedEdge | null>(dockedEdge);
+  dockedEdgeRef.current = dockedEdge;
+
   const [orbPos, setOrbPos] = useState<OrbPosition>(() => {
-    if (typeof window === 'undefined') return { x: 24, y: 24 };
+    if (typeof window === 'undefined') return { x: 24, y: 24, dockedEdge: null };
     const dims = getPetDimensions(mascotScale);
-    const clampDim = Math.max(dims.w, dims.h);
-    const saved = loadOrbPosition();
+    const bleed = getOrbHorizontalBleedPx(dims.w);
+    const saved = initialSavedOrb;
     if (saved) {
+      const edge =
+        saved.dockedEdge === 'left' || saved.dockedEdge === 'right'
+          ? saved.dockedEdge
+          : null;
+      if (edge) {
+        const bounds = getOrbBounds(
+          window.innerWidth,
+          window.innerHeight,
+          { width: dims.w, height: dims.h },
+          ORB_EDGE_MARGIN_PX,
+          8,
+          bleed,
+          8
+        );
+        return {
+          x: edge === 'left' ? bounds.minX : bounds.maxX,
+          y: clampDockedTabY(saved.y, window.innerHeight),
+          dockedEdge: edge,
+        };
+      }
       return clampOrbPosition(
-        saved,
+        { x: saved.x, y: saved.y, dockedEdge: null },
         window.innerWidth,
         window.innerHeight,
-        clampDim,
-        12,
+        { width: dims.w, height: dims.h },
+        ORB_EDGE_MARGIN_PX,
+        8,
+        bleed,
         8
       );
     }
     return getDefaultOrbPosition(
       window.innerWidth,
       window.innerHeight,
-      clampDim
+      { width: dims.w, height: dims.h },
+      12,
+      bleed
     );
   });
   const [isDragging, setIsDragging] = useState(false);
+  const [rubberOffsetX, setRubberOffsetX] = useState(0);
+  const [edgeDockPreview, setEdgeDockPreview] = useState<OrbDockedEdge | null>(
+    null
+  );
+  const edgeDockPreviewRef = useRef<OrbDockedEdge | null>(null);
+  const [dockTabPullPx, setDockTabPullPx] = useState(0);
+
+  const dockTabDragRef = useRef<{
+    pointerId: number;
+    edge: OrbDockedEdge;
+    startClientX: number;
+    startClientY: number;
+    originY: number;
+    movedVertically: boolean;
+    pulledOut: boolean;
+  } | null>(null);
 
   const dragStateRef = useRef<{
     pointerId: number;
@@ -920,8 +1010,16 @@ export function AiTutorWidget({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeCharacter.id, activeBond.nickname]);
 
-  // Open drawer when requested by a card's "问 AI" button (e.g. WrongBookView, PracticeView, or MockExamView)
+  const prevOpenRequestNonceRef = useRef(openRequestNonce);
+  const prevOpenSettingsNonceRef = useRef(openSettingsNonce);
+
+  // Open drawer only when openRequestNonce strictly increments after mount (prevents remount after Focus Mode from auto-opening)
   useEffect(() => {
+    if (openRequestNonce <= prevOpenRequestNonceRef.current) {
+      prevOpenRequestNonceRef.current = openRequestNonce;
+      return;
+    }
+    prevOpenRequestNonceRef.current = openRequestNonce;
     if (openRequestNonce > 0) {
       setIsOpen(true);
       setShowSettings(false);
@@ -942,8 +1040,13 @@ export function AiTutorWidget({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequestNonce]);
 
-  // Open drawer straight into settings when requested by AI modals / missing-key prompts
+  // Open drawer straight into settings only when openSettingsNonce strictly increments after mount
   useEffect(() => {
+    if (openSettingsNonce <= prevOpenSettingsNonceRef.current) {
+      prevOpenSettingsNonceRef.current = openSettingsNonce;
+      return;
+    }
+    prevOpenSettingsNonceRef.current = openSettingsNonce;
     if (openSettingsNonce > 0) {
       setIsOpen(true);
       setShowSettings(true);
@@ -1027,8 +1130,36 @@ export function AiTutorWidget({
       setViewportSize({ vw, vh });
       const dims = getPetDimensions(mascotScale);
       setPetDims(dims);
-      const clampDim = Math.max(dims.w, dims.h);
-      setOrbPos((prev) => clampOrbPosition(prev, vw, vh, clampDim, 12, 8));
+      const bleed = getOrbHorizontalBleedPx(dims.w);
+      setOrbPos((prev) => {
+        const edge = dockedEdgeRef.current;
+        if (edge) {
+          const bounds = getOrbBounds(
+            vw,
+            vh,
+            { width: dims.w, height: dims.h },
+            ORB_EDGE_MARGIN_PX,
+            8,
+            bleed,
+            8
+          );
+          return {
+            x: edge === 'left' ? bounds.minX : bounds.maxX,
+            y: clampDockedTabY(prev.y, vh),
+            dockedEdge: edge,
+          };
+        }
+        return clampOrbPosition(
+          prev,
+          vw,
+          vh,
+          { width: dims.w, height: dims.h },
+          ORB_EDGE_MARGIN_PX,
+          8,
+          bleed,
+          8
+        );
+      });
       setDesktopRect((prev) => clampDesktopWindowRect(prev, vw, vh));
     };
     syncDimsAndClamp();
@@ -1041,7 +1172,10 @@ export function AiTutorWidget({
     blurRecheckTimersRef.current = [];
   }, []);
 
-  // Mobile visualViewport soft-keyboard sync: decouple target stop from keyboard height & guarantee full bounce-back
+  // Mobile visualViewport soft-keyboard sync:
+  // ONLY apply inline top/height when keyboardOverlap >= 140px (iOS Safari overlay keyboard).
+  // When keyboardOverlap < 140px (Android browsers with bottom nav bar + interactive-widget=resizes-content),
+  // NEVER write height: vv.height — leave outer wrapper as pure `fixed inset-0` so no bottom gap appears.
   const syncMobileVisualViewport = useCallback(() => {
     if (typeof window === 'undefined') return;
     const vw = window.innerWidth;
@@ -1069,36 +1203,20 @@ export function AiTutorWidget({
       return;
     }
 
-    if (!vv) {
-      setVisualViewportState({
-        offsetTop: 0,
-        height: null,
-        keyboardOpen: false,
-      });
-      return;
-    }
+    const computed = computeMobileKeyboardViewport({
+      isMobile: true,
+      innerHeight: innerH,
+      visualViewportHeight: vv ? vv.height : null,
+      visualViewportOffsetTop: vv ? vv.offsetTop : 0,
+    });
 
-    const vvHeight = Math.round(vv.height);
-    const vvOffsetTop = Math.max(0, Math.round(vv.offsetTop));
-
-    if (
-      !composerFocusedRef.current &&
-      vvHeight >= baselineViewportHeightRef.current - 24
-    ) {
-      baselineViewportHeightRef.current = Math.max(innerH, vvHeight);
-    }
-
-    const baselineH = Math.max(innerH, baselineViewportHeightRef.current);
-    const ratioAgainstInner = vvHeight / Math.max(1, innerH);
-    const ratioAgainstBaseline = vvHeight / Math.max(1, baselineH);
-
-    const keyboardLikelyOpen =
-      ratioAgainstInner < 0.78 ||
-      ratioAgainstBaseline < 0.78 ||
-      (composerFocusedRef.current && ratioAgainstBaseline < 0.9);
-
-    if (!keyboardLikelyOpen) {
-      baselineViewportHeightRef.current = Math.max(innerH, vvHeight);
+    if (!computed.hasKeyboardOverlay || computed.height === null) {
+      if (!composerFocusedRef.current && innerH >= baselineViewportHeightRef.current - 24) {
+        baselineViewportHeightRef.current = Math.max(
+          innerH,
+          baselineViewportHeightRef.current
+        );
+      }
       setViewportSize((prev) =>
         prev.vw === vw && prev.vh === innerH ? prev : { vw, vh: innerH }
       );
@@ -1120,8 +1238,8 @@ export function AiTutorWidget({
         }, 60);
       }
       return {
-        offsetTop: vvOffsetTop,
-        height: vvHeight,
+        offsetTop: computed.offsetTop,
+        height: computed.height,
         keyboardOpen: true,
       };
     });
@@ -1160,6 +1278,7 @@ export function AiTutorWidget({
       setMobileSheetStop((prev) => prev || 'standard');
     } else {
       composerFocusedRef.current = false;
+      setIsComposerFocused(false);
       clearBlurRecheckTimers();
     }
   }, [isOpen, clearBlurRecheckTimers]);
@@ -1460,14 +1579,52 @@ export function AiTutorWidget({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, showSettings, showTavernPanel, editingMsgId]);
 
-  // Unified pointer drag + click + mobile long-press handlers
+  const expandFromDockedEdge = useCallback(
+    (edge: OrbDockedEdge, anchorY?: number) => {
+      const vw = typeof window !== 'undefined' ? window.innerWidth : viewportSize.vw;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : viewportSize.vh;
+      const bleed = getOrbHorizontalBleedPx(petDims.w);
+      const bounds = getOrbBounds(
+        vw,
+        vh,
+        { width: petDims.w, height: petDims.h },
+        ORB_EDGE_MARGIN_PX,
+        8,
+        bleed,
+        8
+      );
+      const targetX = edge === 'left' ? bounds.minX : bounds.maxX;
+      const baseY = anchorY ?? orbPosRef.current.y;
+      const targetY = Math.round(
+        Math.min(bounds.maxY, Math.max(bounds.minY, baseY))
+      );
+      const nextPos: OrbPosition = {
+        x: targetX,
+        y: targetY,
+        dockedEdge: null,
+      };
+      dockedEdgeRef.current = null;
+      setDockedEdge(null);
+      setDockTabPullPx(0);
+      setOrbPos(nextPos);
+      orbPosRef.current = nextPos;
+      saveOrbPosition(nextPos);
+    },
+    [petDims.w, petDims.h, viewportSize.vw, viewportSize.vh]
+  );
+
+  // Unified pointer drag + click + edge-dock handlers for full companion
   const handleOrbPointerDown = (e: PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (dockedEdgeRef.current !== null) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     if (longPressTimerRef.current !== null) {
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
+    edgeDockPreviewRef.current = null;
+    setEdgeDockPreview(null);
+    setRubberOffsetX(0);
     const state = {
       pointerId: e.pointerId,
       startClientX: e.clientX,
@@ -1501,16 +1658,30 @@ export function AiTutorWidget({
       setIsDragging(true);
     }
     if (drag.moved) {
-      const clampDim = Math.max(petDims.w, petDims.h);
-      const next = clampOrbPosition(
-        { x: drag.originX + dx, y: drag.originY + dy },
-        window.innerWidth,
-        window.innerHeight,
-        clampDim,
-        12,
-        8
-      );
+      const evaluated = evaluateOrbEdgeDrag({
+        rawX: drag.originX + dx,
+        rawY: drag.originY + dy,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        orbWidth: petDims.w,
+        orbHeight: petDims.h,
+        prevDockPreview: edgeDockPreviewRef.current,
+        margin: ORB_EDGE_MARGIN_PX,
+        topSafeOffset: 8,
+        bottomSafeOffset: 8,
+      });
+      const next: OrbPosition = {
+        x: evaluated.clampedX,
+        y: evaluated.clampedY,
+        dockedEdge: null,
+      };
       setOrbPos(next);
+      orbPosRef.current = next;
+      setRubberOffsetX(evaluated.rubberOffsetX);
+      if (evaluated.nextDockPreview !== edgeDockPreviewRef.current) {
+        edgeDockPreviewRef.current = evaluated.nextDockPreview;
+        setEdgeDockPreview(evaluated.nextDockPreview);
+      }
       setDragVelocity({ vx, vy });
     }
   };
@@ -1529,12 +1700,47 @@ export function AiTutorWidget({
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
+    const pendingDock = !cancelled ? edgeDockPreviewRef.current : null;
+    edgeDockPreviewRef.current = null;
+    setEdgeDockPreview(null);
+    setRubberOffsetX(0);
     setIsDragging(false);
     setDragVelocity({ vx: 0, vy: 0 });
 
     if (drag.moved) {
-      saveOrbPosition(orbPosRef.current);
-      setDropNonce((n) => n + 1);
+      if (pendingDock) {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const bleed = getOrbHorizontalBleedPx(petDims.w);
+        const bounds = getOrbBounds(
+          vw,
+          vh,
+          { width: petDims.w, height: petDims.h },
+          ORB_EDGE_MARGIN_PX,
+          8,
+          bleed,
+          8
+        );
+        const dockedY = clampDockedTabY(orbPosRef.current.y, vh);
+        const dockedPos: OrbPosition = {
+          x: pendingDock === 'left' ? bounds.minX : bounds.maxX,
+          y: dockedY,
+          dockedEdge: pendingDock,
+        };
+        dockedEdgeRef.current = pendingDock;
+        setDockedEdge(pendingDock);
+        setOrbPos(dockedPos);
+        orbPosRef.current = dockedPos;
+        saveOrbPosition(dockedPos);
+      } else {
+        const settled: OrbPosition = {
+          x: orbPosRef.current.x,
+          y: orbPosRef.current.y,
+          dockedEdge: null,
+        };
+        saveOrbPosition(settled);
+        setDropNonce((n) => n + 1);
+      }
     } else if (!cancelled) {
       // Disambiguate single-click (open AI drawer) vs double-click (head-pat motion + teasing bubble)
       if (clickTimerRef.current !== null) {
@@ -1564,6 +1770,79 @@ export function AiTutorWidget({
           }
         }, 220);
       }
+    }
+  };
+
+  // Pointer gestures for docked half-circle avatar tab (vertical slide / inward pull-out / single tap to expand)
+  const handleDockTabPointerDown = (e: PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const edge = dockedEdgeRef.current;
+    if (!edge) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDockTabPullPx(0);
+    dockTabDragRef.current = {
+      pointerId: e.pointerId,
+      edge,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      originY: clampDockedTabY(orbPosRef.current.y, window.innerHeight),
+      movedVertically: false,
+      pulledOut: false,
+    };
+  };
+
+  const handleDockTabPointerMove = (e: PointerEvent<HTMLButtonElement>) => {
+    const drag = dockTabDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || drag.pulledOut) return;
+    const dx = e.clientX - drag.startClientX;
+    const dy = e.clientY - drag.startClientY;
+    const inwardPx = drag.edge === 'left' ? dx : -dx;
+
+    if (inwardPx > ORB_DOCK_PULL_OUT_THRESHOLD_PX) {
+      drag.pulledOut = true;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      expandFromDockedEdge(drag.edge, orbPosRef.current.y);
+      return;
+    }
+
+    setDockTabPullPx(Math.max(0, Math.min(20, Math.round(inwardPx * 0.6))));
+
+    if (Math.abs(dy) > 4) {
+      drag.movedVertically = true;
+      const nextY = clampDockedTabY(drag.originY + dy, window.innerHeight);
+      const nextPos: OrbPosition = {
+        x: orbPosRef.current.x,
+        y: nextY,
+        dockedEdge: drag.edge,
+      };
+      setOrbPos(nextPos);
+      orbPosRef.current = nextPos;
+    }
+  };
+
+  const finishDockTabPointer = (
+    e: PointerEvent<HTMLButtonElement>,
+    cancelled: boolean
+  ) => {
+    const drag = dockTabDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    dockTabDragRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    setDockTabPullPx(0);
+
+    if (drag.pulledOut) return;
+    if (drag.movedVertically) {
+      saveOrbPosition({
+        x: orbPosRef.current.x,
+        y: clampDockedTabY(orbPosRef.current.y, window.innerHeight),
+        dockedEdge: drag.edge,
+      });
+    } else if (!cancelled) {
+      expandFromDockedEdge(drag.edge, orbPosRef.current.y);
     }
   };
 
@@ -1701,6 +1980,77 @@ export function AiTutorWidget({
     }
   };
 
+  const refreshPublicPoolStatus = useCallback(async (signal?: AbortSignal) => {
+    setLoadingPublicPoolStatus(true);
+    try {
+      const info = await fetchPublicGeminiStatus(signal);
+      if (!signal?.aborted) {
+        setPublicPoolStatus(info);
+      }
+    } catch {
+      // Keep previous cached status quietly on transient network hiccup
+    } finally {
+      if (!signal?.aborted) {
+        setLoadingPublicPoolStatus(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen || !showSettings || aiConfig.provider !== 'site_free') return;
+    const controller = new AbortController();
+    void refreshPublicPoolStatus(controller.signal);
+    return () => controller.abort();
+  }, [isOpen, showSettings, aiConfig.provider, refreshPublicPoolStatus]);
+
+  useEffect(() => {
+    if (aiConfig.provider !== 'site_free') {
+      setLiveCommentPoolHint(null);
+    }
+  }, [aiConfig.provider]);
+
+  useEffect(() => {
+    if (!liveCommentPoolHint) return;
+    const timer = window.setTimeout(() => setLiveCommentPoolHint(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [liveCommentPoolHint]);
+
+  const handleToggleLiveAiCommentGuarded = () => {
+    if (aiConfig.provider === 'site_free') {
+      setLiveCommentPoolHint(
+        '为保障免Key公共池每日额度，实时点评仅在使用「Gemini Key」或「自定义渠道」时可用'
+      );
+      return;
+    }
+    setLiveCommentPoolHint(null);
+    onToggleLiveAiComment();
+  };
+
+  const handleTestSiteFreeConnection = async () => {
+    setTestingSiteFreeConn(true);
+    setSiteFreeFeedback(null);
+    try {
+      const res = await testSiteFreeGeminiConnection();
+      if (res.status) {
+        setPublicPoolStatus(res.status);
+      }
+      setSiteFreeFeedback({
+        type: res.ok ? 'ok' : 'err',
+        text: res.message,
+      });
+    } catch (err) {
+      setSiteFreeFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : '免Key公共池连通性检查失败，请稍后重试。',
+      });
+    } finally {
+      setTestingSiteFreeConn(false);
+    }
+  };
+
   const handleTestGeminiConnection = async () => {
     const apiKey = (aiConfig.geminiApiKey ?? '').trim();
     if (!apiKey) {
@@ -1799,7 +2149,9 @@ export function AiTutorWidget({
   const isGeminiConfigReady = (aiConfig.geminiApiKey ?? '').trim().length > 0;
 
   const isCustomConfigReady =
-    aiConfig.provider === 'builtin'
+    aiConfig.provider === 'site_free'
+      ? true
+      : aiConfig.provider === 'builtin'
       ? isGeminiConfigReady
       : aiConfig.customBaseUrl.trim().length > 0 &&
         aiConfig.customApiKey.trim().length > 0 &&
@@ -2087,9 +2439,9 @@ export function AiTutorWidget({
       let finalRawAccumulated = '';
       let detectedMood: CompanionChatMood | null = null;
 
-      if (aiConfig.provider === 'builtin') {
-        const apiKey = (aiConfig.geminiApiKey ?? '').trim();
-        if (!apiKey) {
+      if (isGeminiProviderMode(aiConfig.provider)) {
+        const execCfg = resolveGeminiExecutionConfig(aiConfig);
+        if (!execCfg.useSiteFree && !execCfg.apiKey) {
           updateThreadMessages(targetMode, targetCharId, (prev) =>
             prev.map((m) =>
               m.id === assistantId
@@ -2127,9 +2479,10 @@ export function AiTutorWidget({
         });
 
         const { fullText } = await streamGeminiGenerateContent({
-          apiKey,
-          model: resolveEffectiveGeminiModel(aiConfig),
-          preferProxy: aiConfig.geminiUseProxy !== false,
+          apiKey: execCfg.apiKey,
+          model: execCfg.model,
+          preferProxy: execCfg.preferProxy,
+          useSiteFree: execCfg.useSiteFree,
           systemInstruction,
           contents,
           generationConfig: {
@@ -2485,8 +2838,15 @@ export function AiTutorWidget({
   // Auto-trigger action (e.g., from StudyCompanionCard triple-wrong "让 AI 编个离谱口诀")
   useEffect(() => {
     if (!autoActionRequest) return;
-    if (autoActionRequest.nonce === handledAutoActionNonceRef.current) return;
+    if (
+      autoActionRequest.nonce <= handledAutoActionNonceRef.current ||
+      autoActionRequest.nonce <= lastConsumedGlobalAutoActionNonce
+    ) {
+      return;
+    }
     handledAutoActionNonceRef.current = autoActionRequest.nonce;
+    lastConsumedGlobalAutoActionNonce = autoActionRequest.nonce;
+    onConsumeAutoActionRequest?.();
 
     setIsOpen(true);
     setShowSettings(false);
@@ -2944,9 +3304,10 @@ export function AiTutorWidget({
         </div>
       )}
 
-      {/* Frameless Transparent Floating Companion (3D / Live2D / .glb) + Anchored Speech Bubble */}
+      {/* Frameless Transparent Floating Companion (3D / Live2D / .glb) + Edge Half-Circle Dock */}
       {(() => {
-        const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
+        const vw = viewportSize.vw;
+        const vh = viewportSize.vh;
         const bubbleWidth =
           vw < 640
             ? Math.min(228, Math.max(180, vw - 20))
@@ -2978,238 +3339,364 @@ export function AiTutorWidget({
             }
           : null;
 
+        if (hideFloatingOrb) {
+          return null;
+        }
+
+        const isDocked = dockedEdge !== null;
+        const dockTabY = clampDockedTabY(orbPos.y, vh);
+        const dockTabPullOffset =
+          dockedEdge === 'left'
+            ? dockTabPullPx
+            : dockedEdge === 'right'
+            ? -dockTabPullPx
+            : 0;
+        const hasValidAvatar = isSafeAvatarUrl(activeCharacter.avatarUrl);
+        const avatarFallbackChar = (activeCharacter.name || '伴').slice(0, 1);
+
         return (
-          <div
-            aria-hidden={isOpen}
-            style={{
-              transform: `translate3d(${orbPos.x}px, ${orbPos.y}px, 0)`,
-              width: `${petDims.w}px`,
-              height: `${petDims.h}px`,
-            }}
-            className={`fixed top-0 left-0 z-40 group ${
-              isOpen ? 'hidden pointer-events-none' : ''
-            }`}
-          >
-            {/* Compact Scrollable Speech Bubble Anchored Directly Above/Below Character Head */}
-            {activeBubble && !isOpen && (
-              <div
-                role="status"
-                aria-live="polite"
-                style={{
-                  width: `${bubbleWidth}px`,
-                  left: `${bubbleLeftRel}px`,
-                }}
-                onClick={() => {
-                  if (activeBubble.isPat) {
-                    setPatBubble(null);
-                  } else {
-                    onDismissLiveBubble();
-                  }
-                  setIsOpen(true);
-                  setShowSettings(false);
-                  setShowTavernPanel(false);
-                  if (chatMode === 'casual') {
-                    setChatMode('normal');
-                  }
-                  setAttachQuestion(true);
-                }}
-                title="点击展开 AI 助教继续追问"
-                className={`absolute ${
-                  bubbleFlipBelow
-                    ? 'top-[calc(100%+4px)]'
-                    : 'bottom-[calc(100%+2px)]'
-                } bg-surface border border-brand-border rounded-xl shadow-lg px-2.5 py-2 cursor-pointer hover:border-brand transition-colors z-30`}
-              >
-                {/* Speech Bubble Tail pointing cleanly toward character head */}
-                <span
-                  aria-hidden="true"
-                  style={{ left: `${tailLeftPx}px` }}
-                  className={`pointer-events-none absolute w-2.5 h-2.5 rotate-45 bg-surface ${
-                    bubbleFlipBelow
-                      ? '-top-[6px] border-l border-t border-brand-border'
-                      : '-bottom-[6px] border-r border-b border-brand-border'
-                  }`}
-                />
-
-                {/* Minimal 1-line Header: Character Name + Tiny Dismiss X */}
-                <div className="relative z-10 flex items-center justify-between gap-1.5 mb-1">
-                  <div className="flex items-center gap-1 min-w-0">
-                    <span
-                      aria-hidden="true"
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${activeBubble.dotClass}`}
-                    />
-                    <span className="text-[11px] font-semibold text-ink truncate">
-                      {activeBubble.characterName}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (activeBubble.isPat) {
-                        setPatBubble(null);
-                      } else {
-                        onDismissLiveBubble();
-                      }
-                    }}
-                    aria-label="关闭气泡"
-                    className="p-0.5 -mr-0.5 text-ink-3 hover:text-ink rounded cursor-pointer shrink-0 leading-none"
-                  >
-                    <X className="w-3 h-3" aria-hidden="true" />
-                  </button>
-                </div>
-
-                {/* Scrollable Commentary Body */}
-                <div className="relative z-10 max-h-32 overflow-y-auto pr-1 live-bubble-scroll">
-                  <p className="text-xs text-ink-2 leading-relaxed break-words">
-                    {activeBubble.text}
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {/* Frameless Transparent Interactive Pet Hit Surface (Zero Border/Radius/Background) */}
-            <button
-              type="button"
-              aria-label={
+          <>
+            {/* Full Floating Companion Container (always kept mounted when docked so Live2D never reloads) */}
+            <div
+              data-testid="floating-orb-container"
+              data-docked-edge={dockedEdge ?? ''}
+              aria-hidden={isOpen || isDocked}
+              style={{
+                transform: `translate3d(${orbPos.x + rubberOffsetX}px, ${orbPos.y}px, 0)`,
+                width: `${petDims.w}px`,
+                height: `${petDims.h}px`,
+                transition: isDragging
+                  ? 'none'
+                  : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms cubic-bezier(0.22, 1, 0.36, 1)',
+              }}
+              className={`fixed top-0 left-0 z-40 group ${
                 isOpen
-                  ? '收起 AI 伴学助教'
-                  : `打开 ${activeCharacter.name} AI 伴学助教（单击打开 · 双击摸头 · 按住拖动）`
-              }
-              aria-expanded={isOpen}
-              title={`${activeCharacter.name} · 单击打开助教 · 双击摸头互动 · 按住拖动`}
-              onPointerDown={handleOrbPointerDown}
-              onPointerMove={handleOrbPointerMove}
-              onPointerUp={(e) => finishOrbPointer(e, false)}
-              onPointerCancel={(e) => finishOrbPointer(e, true)}
-              className={`relative w-full h-full p-0 bg-transparent border-0 rounded-none shadow-none touch-none select-none focus-visible:outline-2 focus-visible:outline-brand ${
-                isDragging ? 'cursor-grabbing' : 'cursor-grab'
+                  ? 'hidden pointer-events-none'
+                  : isDocked
+                  ? 'opacity-0 pointer-events-none'
+                  : 'opacity-100'
               }`}
             >
-              {shouldRenderLive2d ? (
-                !isOpen && !suspendLive2d ? (
-                  <Live2DPetCanvas
+              {/* Compact Scrollable Speech Bubble Anchored Directly Above/Below Character Head */}
+              {activeBubble && !isOpen && !isDocked && !isDragging && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  style={{
+                    width: `${bubbleWidth}px`,
+                    left: `${bubbleLeftRel}px`,
+                  }}
+                  onClick={() => {
+                    if (activeBubble.isPat) {
+                      setPatBubble(null);
+                    } else {
+                      onDismissLiveBubble();
+                    }
+                    setIsOpen(true);
+                    setShowSettings(false);
+                    setShowTavernPanel(false);
+                    if (chatMode === 'casual') {
+                      setChatMode('normal');
+                    }
+                    setAttachQuestion(true);
+                  }}
+                  title="点击展开 AI 助教继续追问"
+                  className={`absolute ${
+                    bubbleFlipBelow
+                      ? 'top-[calc(100%+4px)]'
+                      : 'bottom-[calc(100%+2px)]'
+                  } bg-surface border border-brand-border rounded-xl shadow-lg px-2.5 py-2 cursor-pointer hover:border-brand transition-colors z-30`}
+                >
+                  {/* Speech Bubble Tail pointing cleanly toward character head */}
+                  <span
+                    aria-hidden="true"
+                    style={{ left: `${tailLeftPx}px` }}
+                    className={`pointer-events-none absolute w-2.5 h-2.5 rotate-45 bg-surface ${
+                      bubbleFlipBelow
+                        ? '-top-[6px] border-l border-t border-brand-border'
+                        : '-bottom-[6px] border-r border-b border-brand-border'
+                    }`}
+                  />
+
+                  {/* Minimal 1-line Header: Character Name + Tiny Dismiss X */}
+                  <div className="relative z-10 flex items-center justify-between gap-1.5 mb-1">
+                    <div className="flex items-center gap-1 min-w-0">
+                      <span
+                        aria-hidden="true"
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${activeBubble.dotClass}`}
+                      />
+                      <span className="text-[11px] font-semibold text-ink truncate">
+                        {activeBubble.characterName}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (activeBubble.isPat) {
+                          setPatBubble(null);
+                        } else {
+                          onDismissLiveBubble();
+                        }
+                      }}
+                      aria-label="关闭气泡"
+                      className="p-0.5 -mr-0.5 text-ink-3 hover:text-ink rounded cursor-pointer shrink-0 leading-none"
+                    >
+                      <X className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  {/* Scrollable Commentary Body */}
+                  <div className="relative z-10 max-h-32 overflow-y-auto pr-1 live-bubble-scroll">
+                    <p className="text-xs text-ink-2 leading-relaxed break-words">
+                      {activeBubble.text}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Frameless Transparent Interactive Pet Hit Surface (Zero Border/Radius/Background) */}
+              <button
+                type="button"
+                data-testid="floating-orb-btn"
+                tabIndex={isDocked ? -1 : 0}
+                aria-label={
+                  isOpen
+                    ? '收起 AI 伴学助教'
+                    : `打开 ${activeCharacter.name} AI 伴学助教（单击打开 · 双击摸头 · 按住拖动）`
+                }
+                aria-expanded={isOpen}
+                title={`${activeCharacter.name} · 单击打开助教 · 双击摸头互动 · 按住拖动（向左右外推可贴边收纳）`}
+                onPointerDown={handleOrbPointerDown}
+                onPointerMove={handleOrbPointerMove}
+                onPointerUp={(e) => finishOrbPointer(e, false)}
+                onPointerCancel={(e) => finishOrbPointer(e, true)}
+                className={`relative w-full h-full p-0 bg-transparent border-0 rounded-none shadow-none touch-none select-none focus-visible:outline-2 focus-visible:outline-brand transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  isDragging ? 'cursor-grabbing' : 'cursor-grab'
+                } ${
+                  isDocked
+                    ? 'scale-75 opacity-0'
+                    : edgeDockPreview !== null
+                    ? 'scale-[0.84] opacity-[0.68]'
+                    : 'scale-100 opacity-100'
+                }`}
+              >
+                {shouldRenderLive2d ? (
+                  !suspendLive2d ? (
+                    <Live2DPetCanvas
+                      character={activeCharacter}
+                      theme={theme}
+                      reaction={effectiveCompanionReaction}
+                      reactionNonce={effectiveCompanionReactionNonce}
+                      reactionStyle={effectiveCompanionReactionStyle}
+                      wrongStyle={wrongStyle}
+                      isFever={isFever}
+                      patNonce={patNonce}
+                      live2dZipBlob={live2dZipBlob}
+                      widthPx={petDims.w}
+                      heightPx={petDims.h}
+                      trackGaze={true}
+                      paused={isOpen || isDocked}
+                      onFallbackTo3D={handleLive2dFallback}
+                    />
+                  ) : null
+                ) : shouldRender3DCanvas ? (
+                  <Mascot3DPetCanvas
                     character={activeCharacter}
                     theme={theme}
+                    proportion="normal"
                     reaction={effectiveCompanionReaction}
                     reactionNonce={effectiveCompanionReactionNonce}
                     reactionStyle={effectiveCompanionReactionStyle}
                     wrongStyle={wrongStyle}
                     isFever={isFever}
+                    isDragging={isDragging}
+                    dragVelocity={dragVelocity}
+                    dropNonce={dropNonce}
+                    glbBlob={shouldUseGlb ? glbBlob : null}
+                    useGlb={shouldUseGlb}
+                    glbClipMap={activeCharacter.glbClipMap}
+                    widthPx={petDims.w}
+                    heightPx={petDims.h}
+                    onGlbError={() => setGlbFailed(true)}
+                  />
+                ) : (
+                  <AnimatedPaperDoll2D
+                    character={activeCharacter}
+                    theme={theme}
+                    proportion={mascotProportion}
+                    reaction={effectiveCompanionReaction}
+                    reactionNonce={effectiveCompanionReactionNonce}
+                    reactionStyle={effectiveCompanionReactionStyle}
+                    wrongStyle={wrongStyle}
+                    isFever={isFever}
+                    isTalking={
+                      isStreaming || Boolean(liveBubble) || Boolean(patBubble)
+                    }
+                    isLateNightCare={isLateNightCare}
+                    isStrictWarning={isStrictWarning}
+                    isCasualChat={isOpen && !showSettings && chatMode === 'casual'}
+                    consecutiveWrongCount={
+                      currentLinkedContext
+                        ? studyState.progressById[
+                            currentLinkedContext.question.id
+                          ]?.wrongCount ?? 0
+                        : 0
+                    }
+                    intimacyLevel={intimacyLevelInfo.level}
+                    isDragging={isDragging}
+                    dragVelocity={dragVelocity}
+                    dropNonce={dropNonce}
                     patNonce={patNonce}
-                    live2dZipBlob={live2dZipBlob}
                     widthPx={petDims.w}
                     heightPx={petDims.h}
                     trackGaze={true}
-                    onFallbackTo3D={handleLive2dFallback}
                   />
-                ) : null
-              ) : shouldRender3DCanvas ? (
-                <Mascot3DPetCanvas
-                  character={activeCharacter}
-                  theme={theme}
-                  proportion="normal"
-                  reaction={effectiveCompanionReaction}
-                  reactionNonce={effectiveCompanionReactionNonce}
-                  reactionStyle={effectiveCompanionReactionStyle}
-                  wrongStyle={wrongStyle}
-                  isFever={isFever}
-                  isDragging={isDragging}
-                  dragVelocity={dragVelocity}
-                  dropNonce={dropNonce}
-                  glbBlob={shouldUseGlb ? glbBlob : null}
-                  useGlb={shouldUseGlb}
-                  glbClipMap={activeCharacter.glbClipMap}
-                  widthPx={petDims.w}
-                  heightPx={petDims.h}
-                  onGlbError={() => setGlbFailed(true)}
-                />
-              ) : (
-                <AnimatedPaperDoll2D
-                  character={activeCharacter}
-                  theme={theme}
-                  proportion={mascotProportion}
-                  reaction={effectiveCompanionReaction}
-                  reactionNonce={effectiveCompanionReactionNonce}
-                  reactionStyle={effectiveCompanionReactionStyle}
-                  wrongStyle={wrongStyle}
-                  isFever={isFever}
-                  isTalking={
-                    isStreaming || Boolean(liveBubble) || Boolean(patBubble)
-                  }
-                  isLateNightCare={isLateNightCare}
-                  isStrictWarning={isStrictWarning}
-                  isCasualChat={isOpen && !showSettings && chatMode === 'casual'}
-                  consecutiveWrongCount={
-                    currentLinkedContext
-                      ? studyState.progressById[
-                          currentLinkedContext.question.id
-                        ]?.wrongCount ?? 0
-                      : 0
-                  }
-                  intimacyLevel={intimacyLevelInfo.level}
-                  isDragging={isDragging}
-                  dragVelocity={dragVelocity}
-                  dropNonce={dropNonce}
-                  patNonce={patNonce}
-                  widthPx={petDims.w}
-                  heightPx={petDims.h}
-                  trackGaze={true}
-                />
-              )}
-            </button>
+                )}
+              </button>
 
-            {/* Desktop Minimalist Hover Bar (- / + / Settings) — hidden completely below 768px */}
-            {!isOpen && !isDragging && (
+              {/* Desktop Minimalist Hover Bar (- / + / Settings) — hidden completely below 768px */}
+              {!isOpen && !isDragging && !isDocked && (
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="hidden md:inline-flex items-center gap-0.5 px-1 py-0.5 rounded-full bg-surface/95 border border-line shadow-sm whitespace-nowrap absolute -bottom-7 left-1/2 -translate-x-1/2 z-20 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200 pointer-events-none group-hover:pointer-events-auto focus-within:pointer-events-auto"
+                >
+                  <button
+                    type="button"
+                    disabled={mascotScale <= MIN_MASCOT_SCALE + 0.001}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onChangeMascotScale(mascotScale - 0.15);
+                    }}
+                    aria-label="缩小悬浮学伴"
+                    title={`缩小悬浮学伴（当前 ${Math.round(mascotScale * 100)}%）`}
+                    className="w-5 h-5 inline-flex items-center justify-center rounded-full text-ink-2 hover:text-brand-text hover:bg-subtle disabled:opacity-35 transition-colors cursor-pointer"
+                  >
+                    <Minus className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={mascotScale >= MAX_MASCOT_SCALE - 0.001}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onChangeMascotScale(mascotScale + 0.15);
+                    }}
+                    aria-label="放大悬浮学伴"
+                    title={`放大悬浮学伴（当前 ${Math.round(mascotScale * 100)}%）`}
+                    className="w-5 h-5 inline-flex items-center justify-center rounded-full text-ink-2 hover:text-brand-text hover:bg-subtle disabled:opacity-35 transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                  <span
+                    aria-hidden="true"
+                    className="w-px h-3 bg-line/80 mx-0.5 shrink-0"
+                  />
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenCharacterManager();
+                    }}
+                    aria-label="角色与形态设置"
+                    title="角色与形态设置"
+                    className="w-5 h-5 inline-flex items-center justify-center rounded-full text-ink-2 hover:text-brand-text hover:bg-subtle transition-colors cursor-pointer"
+                  >
+                    <Settings className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Edge-Dock Preview Ghost + Minimal Hint while pushing decisively past left/right edge */}
+            {!isOpen && !isDocked && isDragging && edgeDockPreview !== null && (
               <div
-                onPointerDown={(e) => e.stopPropagation()}
-                className="hidden md:inline-flex items-center gap-0.5 px-1 py-0.5 rounded-full bg-surface/95 border border-line shadow-sm whitespace-nowrap absolute -bottom-7 left-1/2 -translate-x-1/2 z-20 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200 pointer-events-none group-hover:pointer-events-auto focus-within:pointer-events-auto"
+                data-testid="orb-dock-preview"
+                data-preview-edge={edgeDockPreview}
+                aria-hidden="true"
+                style={{
+                  transform: `translate3d(0, ${dockTabY}px, 0)`,
+                }}
+                className={`fixed top-0 z-[41] pointer-events-none flex items-center gap-2 transition-all duration-200 ${
+                  edgeDockPreview === 'left'
+                    ? 'left-0 flex-row'
+                    : 'right-0 flex-row-reverse'
+                }`}
               >
-                <button
-                  type="button"
-                  disabled={mascotScale <= MIN_MASCOT_SCALE + 0.001}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onChangeMascotScale(mascotScale - 0.15);
-                  }}
-                  aria-label="缩小悬浮学伴"
-                  title={`缩小悬浮学伴（当前 ${Math.round(mascotScale * 100)}%）`}
-                  className="w-5 h-5 inline-flex items-center justify-center rounded-full text-ink-2 hover:text-brand-text hover:bg-subtle disabled:opacity-35 transition-colors cursor-pointer"
+                <div
+                  className={`h-12 w-[34px] flex items-center bg-surface/80 backdrop-blur-sm border border-brand-border/90 shadow-md opacity-85 ${
+                    edgeDockPreview === 'left'
+                      ? 'border-l-0 rounded-r-full pl-[1px] pr-[4px] justify-end'
+                      : 'border-r-0 rounded-l-full pr-[1px] pl-[4px] justify-start'
+                  }`}
                 >
-                  <Minus className="w-3 h-3" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  disabled={mascotScale >= MAX_MASCOT_SCALE - 0.001}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onChangeMascotScale(mascotScale + 0.15);
-                  }}
-                  aria-label="放大悬浮学伴"
-                  title={`放大悬浮学伴（当前 ${Math.round(mascotScale * 100)}%）`}
-                  className="w-5 h-5 inline-flex items-center justify-center rounded-full text-ink-2 hover:text-brand-text hover:bg-subtle disabled:opacity-35 transition-colors cursor-pointer"
-                >
-                  <Plus className="w-3 h-3" aria-hidden="true" />
-                </button>
-                <span
-                  aria-hidden="true"
-                  className="w-px h-3 bg-line/80 mx-0.5 shrink-0"
-                />
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenCharacterManager();
-                  }}
-                  aria-label="角色与形态设置"
-                  title="角色与形态设置"
-                  className="w-5 h-5 inline-flex items-center justify-center rounded-full text-ink-2 hover:text-brand-text hover:bg-subtle transition-colors cursor-pointer"
-                >
-                  <Settings className="w-3 h-3" aria-hidden="true" />
-                </button>
+                  <div className="w-7 h-7 rounded-full overflow-hidden ring-1 ring-brand-border/80 bg-brand-soft flex items-center justify-center shrink-0">
+                    {hasValidAvatar ? (
+                      <img
+                        src={activeCharacter.avatarUrl}
+                        alt=""
+                        className="w-full h-full object-cover opacity-90"
+                        draggable={false}
+                      />
+                    ) : (
+                      <span className="text-[11px] font-bold text-brand-text">
+                        {avatarFallbackChar}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-surface/92 border border-brand-border/80 shadow-sm text-[11px] font-medium text-brand-text whitespace-nowrap">
+                  松手贴边收纳
+                </span>
               </div>
             )}
-          </div>
+
+            {/* Docked Micro-Transparent Half-Circle Avatar Tab */}
+            {!isOpen && isDocked && (
+              <button
+                type="button"
+                data-testid="orb-docked-tab"
+                data-docked-edge={dockedEdge}
+                aria-label={`展开悬浮学伴 ${activeCharacter.name}（轻点或向内拉出展开，上下拖动可调整高度）`}
+                title={`轻点或向内拉出展开 ${activeCharacter.name} · 上下拖动可调高度`}
+                onPointerDown={handleDockTabPointerDown}
+                onPointerMove={handleDockTabPointerMove}
+                onPointerUp={(e) => finishDockTabPointer(e, false)}
+                onPointerCancel={(e) => finishDockTabPointer(e, true)}
+                style={{
+                  transform: `translate3d(${dockTabPullOffset}px, ${dockTabY}px, 0)`,
+                }}
+                className={`fixed top-0 z-40 h-12 w-[34px] flex items-center bg-surface/92 backdrop-blur-sm border border-brand-border/80 shadow-[0_2px_10px_rgba(15,23,42,0.12)] opacity-60 hover:opacity-95 active:opacity-100 transition-[opacity,background-color,box-shadow] duration-250 ease-out touch-none select-none cursor-pointer focus-visible:outline-2 focus-visible:outline-brand ${
+                  dockedEdge === 'left'
+                    ? 'left-0 border-l-0 rounded-r-full pl-[1px] pr-[4px] justify-end'
+                    : 'right-0 border-r-0 rounded-l-full pr-[1px] pl-[4px] justify-start'
+                }`}
+              >
+                <span className="relative w-7 h-7 rounded-full overflow-hidden ring-1 ring-brand-border/75 bg-brand-soft flex items-center justify-center shrink-0">
+                  {hasValidAvatar ? (
+                    <img
+                      src={activeCharacter.avatarUrl}
+                      alt={activeCharacter.name}
+                      className="w-full h-full object-cover"
+                      draggable={false}
+                    />
+                  ) : (
+                    <span className="text-xs font-bold text-brand-text">
+                      {avatarFallbackChar}
+                    </span>
+                  )}
+                </span>
+                {Boolean(liveBubble) && (
+                  <span
+                    data-testid="orb-docked-unread-dot"
+                    aria-hidden="true"
+                    className={`absolute top-1.5 w-2 h-2 rounded-full bg-brand ring-2 ring-surface animate-pulse ${
+                      dockedEdge === 'left' ? 'right-1' : 'left-1'
+                    }`}
+                  />
+                )}
+              </button>
+            )}
+          </>
         );
       })()}
 
@@ -3224,29 +3711,26 @@ export function AiTutorWidget({
           {!isDesktopWindow && mobileSheetStop !== 'half' && (
             <div
               onClick={closeAiDrawer}
-              className="fixed inset-0 z-[59] bg-black/35 transition-opacity duration-200"
+              className="fixed inset-0 z-[74] bg-black/35 transition-opacity duration-200 touch-none"
               aria-hidden="true"
             />
           )}
 
           <div
+            data-testid="ai-tutor-overlay"
             style={
-              isDesktopWindow
+              isDesktopWindow || visualViewportState.height === null
                 ? undefined
-                : visualViewportState.height !== null
-                  ? {
-                      top: `${visualViewportState.offsetTop}px`,
-                      height: `${visualViewportState.height}px`,
-                    }
-                  : {
-                      top: '0px',
-                      height: '100dvh',
-                    }
+                : {
+                    top: `${visualViewportState.offsetTop}px`,
+                    bottom: 'auto',
+                    height: `${visualViewportState.height}px`,
+                  }
             }
             className={
               isDesktopWindow
-                ? 'fixed inset-0 z-[60] pointer-events-none'
-                : 'fixed left-0 right-0 z-[60] pointer-events-none flex flex-col justify-end'
+                ? 'fixed inset-0 z-[75] pointer-events-none'
+                : 'fixed inset-0 z-[75] pointer-events-none flex flex-col justify-end'
             }
             role="dialog"
             aria-modal="false"
@@ -3448,32 +3932,39 @@ export function AiTutorWidget({
                     });
                   }}
                   aria-expanded={showTavernPanel}
-                  title="酒馆设定：自定义你的人设与轻量世界书（Lorebook）"
+                  title="角色扮演设定：自定义你的人设与轻量世界书（Lorebook）"
                   className={`inline-flex items-center justify-center gap-1 h-8 min-w-[32px] px-2 sm:px-2.5 text-[11px] font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     showTavernPanel
                       ? 'bg-brand-soft border-brand-border text-brand-text font-semibold'
                       : 'bg-elevated border-line text-ink-2 hover:text-ink hover:bg-subtle'
                   }`}
                 >
-                  <Coffee className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span className="hidden sm:inline">酒馆</span>
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="hidden sm:inline">角色扮演</span>
                 </button>
 
                 <button
                   type="button"
                   data-no-drag="true"
-                  onClick={onToggleLiveAiComment}
-                  aria-pressed={liveAiComment}
-                  title="开关做题实时 AI 点评（默认关闭节省额度，推荐轻量模型）"
+                  data-testid="drawer-live-comment-btn"
+                  onClick={handleToggleLiveAiCommentGuarded}
+                  aria-pressed={aiConfig.provider === 'site_free' ? false : liveAiComment}
+                  title={
+                    aiConfig.provider === 'site_free'
+                      ? '免Key公共池暂不支持实时点评，切换至「Gemini Key」或「自定义渠道」后可用'
+                      : '开关做题实时 AI 点评（默认关闭节省额度，推荐轻量模型）'
+                  }
                   className={`inline-flex items-center justify-center gap-1 h-8 px-1.5 sm:px-2 text-[11px] font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    liveAiComment
+                    aiConfig.provider === 'site_free'
+                      ? 'bg-elevated border-line text-ink-3 opacity-55 hover:opacity-75'
+                      : liveAiComment
                       ? 'bg-brand-soft border-brand-border text-brand-text font-semibold'
                       : 'bg-elevated border-line text-ink-3 hover:text-ink hover:bg-subtle'
                   }`}
                 >
                   <MessageSquareText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>
-                    点评{liveAiComment ? '开' : '关'}
+                    点评{aiConfig.provider !== 'site_free' && liveAiComment ? '开' : '关'}
                   </span>
                 </button>
 
@@ -3746,55 +4237,333 @@ export function AiTutorWidget({
             </div>
             )}
 
+            {liveCommentPoolHint && (
+              <div
+                role="status"
+                data-testid="live-comment-pool-hint"
+                className="mx-4 mt-2 px-3 py-2 rounded-lg bg-elevated border border-line text-[11px] text-ink-2 leading-relaxed flex items-center justify-between gap-2 shrink-0"
+              >
+                <span>{liveCommentPoolHint}</span>
+                <button
+                  type="button"
+                  onClick={() => setLiveCommentPoolHint(null)}
+                  aria-label="关闭提示"
+                  className="text-ink-3 hover:text-ink shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
             {/* Model & Custom Channel Settings Panel OR Slim Chat Area */}
             {showSettings ? (
-              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 space-y-4">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-4 py-4 space-y-4">
                 <div>
                   <h3 className="text-sm font-semibold text-ink">
                     模型切换与渠道配置
                   </h3>
                   <p className="text-[11px] text-ink-3 mt-0.5 leading-relaxed">
-                    填入你的 Google Gemini API Key 即可使用，无需填写接口网址；部署至 Cloudflare Pages 后自动走同源代理支持国内直连
+                    支持免Key公共池公益直连（免填密钥开箱即用），也可切换至自备 Gemini Key 或自定义 OpenAI 兼容渠道
                   </p>
                 </div>
 
-                {/* Channel Mode Toggle */}
+                {/* Channel Mode Toggle (3 Tabs: 免Key公共池 / Gemini Key / 自定义渠道) */}
                 <div
                   role="group"
                   aria-label="AI 渠道类型"
-                  className="grid grid-cols-2 gap-1 p-1 bg-subtle rounded-xl"
+                  className="grid grid-cols-3 gap-1 p-1 bg-subtle border border-line-soft rounded-xl"
                 >
                   <button
                     type="button"
+                    data-testid="ai-channel-tab-site-free"
                     onClick={() => {
-                      setAiConfig((prev) => ({ ...prev, provider: 'builtin' }));
+                      setAiConfig((prev) => ({ ...prev, provider: 'site_free' }));
+                      setGeminiFeedback(null);
                       setModelsFeedback(null);
                     }}
-                    className={`py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
-                      aiConfig.provider === 'builtin'
-                        ? 'bg-surface text-brand-text shadow-xs font-semibold'
-                        : 'text-ink-2 hover:text-ink'
+                    className={`py-1.5 px-1.5 text-center rounded-lg border transition-all cursor-pointer min-w-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/30 ${
+                      aiConfig.provider === 'site_free'
+                        ? 'bg-surface text-brand-text border-brand-border shadow-xs font-semibold'
+                        : 'border-transparent text-ink-2 hover:text-ink hover:bg-surface/40 font-medium'
                     }`}
                   >
-                    Google Gemini（填 Key）
+                    <span className="block text-xs truncate leading-tight">
+                      免Key公共池
+                    </span>
+                    <span className="block text-[10px] opacity-75 truncate mt-0.5 leading-tight">
+                      公益直连
+                    </span>
                   </button>
                   <button
                     type="button"
+                    data-testid="ai-channel-tab-builtin"
                     onClick={() => {
-                      setAiConfig((prev) => ({ ...prev, provider: 'custom' }));
-                      setGeminiFeedback(null);
+                      setAiConfig((prev) => ({ ...prev, provider: 'builtin' }));
+                      setSiteFreeFeedback(null);
+                      setModelsFeedback(null);
                     }}
-                    className={`py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
-                      aiConfig.provider === 'custom'
-                        ? 'bg-surface text-brand-text shadow-xs font-semibold'
-                        : 'text-ink-2 hover:text-ink'
+                    className={`py-1.5 px-1.5 text-center rounded-lg border transition-all cursor-pointer min-w-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/30 ${
+                      aiConfig.provider === 'builtin'
+                        ? 'bg-surface text-brand-text border-brand-border shadow-xs font-semibold'
+                        : 'border-transparent text-ink-2 hover:text-ink hover:bg-surface/40 font-medium'
                     }`}
                   >
-                    自定义渠道（Key / URL）
+                    <span className="block text-xs truncate leading-tight">
+                      Gemini Key
+                    </span>
+                    <span className="block text-[10px] opacity-75 truncate mt-0.5 leading-tight">
+                      自备密钥
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="ai-channel-tab-custom"
+                    onClick={() => {
+                      setAiConfig((prev) => ({ ...prev, provider: 'custom' }));
+                      setSiteFreeFeedback(null);
+                      setGeminiFeedback(null);
+                    }}
+                    className={`py-1.5 px-1.5 text-center rounded-lg border transition-all cursor-pointer min-w-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/30 ${
+                      aiConfig.provider === 'custom'
+                        ? 'bg-surface text-brand-text border-brand-border shadow-xs font-semibold'
+                        : 'border-transparent text-ink-2 hover:text-ink hover:bg-surface/40 font-medium'
+                    }`}
+                  >
+                    <span className="block text-xs truncate leading-tight">
+                      自定义渠道
+                    </span>
+                    <span className="block text-[10px] opacity-75 truncate mt-0.5 leading-tight">
+                      Key / URL
+                    </span>
                   </button>
                 </div>
 
-                {aiConfig.provider === 'builtin' ? (
+                {aiConfig.provider === 'site_free' ? (
+                  <div
+                    data-testid="ai-channel-panel-site-free"
+                    className="space-y-3"
+                  >
+                    {/* Same-Origin Proxy Status Strip */}
+                    <div
+                      data-testid="site-free-proxy-strip"
+                      className="px-3 py-2 rounded-xl bg-elevated border border-line flex items-center justify-between gap-2"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            publicPoolStatus && !publicPoolStatus.enabled
+                              ? 'bg-amber-500'
+                              : 'bg-emerald-500'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span className="text-[11px] font-medium text-ink-2 truncate">
+                          ☑ 已默认走本站同源代理（部署后国内免梯子）
+                        </span>
+                      </div>
+                      {publicPoolStatus && !publicPoolStatus.enabled && (
+                        <span
+                          data-testid="site-free-paused-badge"
+                          className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 shrink-0"
+                        >
+                          公共池已暂停
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Compact Today's Public Pool Quota Card */}
+                    <div
+                      data-testid="site-free-quota-card"
+                      className="p-3 rounded-xl bg-elevated border border-line space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-xs font-semibold text-ink">
+                            今日公共池额度
+                          </span>
+                          {publicPoolStatus?.dateKey && (
+                            <span className="text-[10px] text-ink-3 tabular-nums">
+                              · {publicPoolStatus.dateKey}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void refreshPublicPoolStatus()}
+                          disabled={loadingPublicPoolStatus}
+                          aria-label="刷新今日公共池额度"
+                          title="刷新今日额度"
+                          className="inline-flex items-center gap-1 text-[10.5px] text-ink-3 hover:text-ink disabled:opacity-50 cursor-pointer"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${
+                              loadingPublicPoolStatus ? 'animate-spin' : ''
+                            }`}
+                            aria-hidden="true"
+                          />
+                          刷新
+                        </button>
+                      </div>
+
+                      {publicPoolStatus && !publicPoolStatus.enabled && (
+                        <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                          站长已暂时暂停免Key公共池，请切换至第 2 栏「Gemini Key」填入个人密钥继续使用。
+                        </p>
+                      )}
+
+                      <div className="space-y-2">
+                        {(
+                          publicPoolStatus?.models ?? [
+                            {
+                              id: 'gemini-3.5-flash-lite' as const,
+                              used: 0,
+                              limit: 500,
+                              remaining: 500,
+                            },
+                            {
+                              id: 'gemini-3.1-flash-lite' as const,
+                              used: 0,
+                              limit: 500,
+                              remaining: 500,
+                            },
+                          ]
+                        ).map((q) => {
+                          const label =
+                            q.id === 'gemini-3.5-flash-lite'
+                              ? '3.5 Flash Lite'
+                              : '3.1 Flash Lite';
+                          const pctRemaining =
+                            q.limit > 0
+                              ? Math.max(
+                                  0,
+                                  Math.min(100, Math.round((q.remaining / q.limit) * 100))
+                                )
+                              : 0;
+                          return (
+                            <div key={q.id} className="space-y-1">
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="font-medium text-ink-2">
+                                  {label}
+                                </span>
+                                <span className="text-ink-3 tabular-nums">
+                                  今日剩余{' '}
+                                  <strong className="font-semibold text-ink">
+                                    {q.remaining}
+                                  </strong>{' '}
+                                  / {q.limit}
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full rounded-full bg-subtle overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all duration-300 ${
+                                    pctRemaining > 25
+                                      ? 'bg-brand'
+                                      : pctRemaining > 10
+                                      ? 'bg-amber-500'
+                                      : 'bg-rose-500'
+                                  }`}
+                                  style={{ width: `${pctRemaining}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[10.5px] text-ink-3 leading-snug">
+                          遇晚高峰限流自动互补切换 · 每日随美西时间重置
+                        </p>
+                        <button
+                          type="button"
+                          data-testid="test-site-free-btn"
+                          disabled={testingSiteFreeConn}
+                          onClick={() => void handleTestSiteFreeConnection()}
+                          className="inline-flex items-center gap-1 h-7 px-2.5 text-[11px] font-medium text-brand-text bg-brand-soft hover:opacity-90 border border-brand-border rounded-md transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+                        >
+                          {testingSiteFreeConn ? (
+                            <Loader2
+                              className="w-3 h-3 animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Check className="w-3 h-3" aria-hidden="true" />
+                          )}
+                          测试通道
+                        </button>
+                      </div>
+
+                      {siteFreeFeedback && (
+                        <p
+                          role="status"
+                          data-testid="site-free-feedback"
+                          className={`text-[11px] leading-relaxed p-2 rounded-lg border ${
+                            siteFreeFeedback.type === 'ok'
+                              ? 'bg-ok-bg border-ok-border text-ok-text'
+                              : 'bg-err-bg border-err-border text-err-text'
+                          }`}
+                        >
+                          {siteFreeFeedback.text}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Strictly 2 Allowlisted Free Model Cards */}
+                    <div className="space-y-2">
+                      <p className="text-xs font-medium text-ink-2">
+                        选择公共池模型（仅开放以下 2 款轻量高速模型）
+                      </p>
+                      {SITE_FREE_GEMINI_MODELS.map((m) => {
+                        const activeFreeModel =
+                          aiConfig.siteFreeModel ?? 'gemini-3.5-flash-lite';
+                        const selected = activeFreeModel === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            data-testid={`site-free-model-${m.id}`}
+                            onClick={() =>
+                              setAiConfig((prev) => ({
+                                ...prev,
+                                provider: 'site_free',
+                                siteFreeModel: m.id,
+                              }))
+                            }
+                            className={`w-full p-3 text-left rounded-xl border transition-colors flex items-start justify-between gap-3 cursor-pointer ${
+                              selected
+                                ? 'bg-brand-soft border-brand-border text-ink'
+                                : 'bg-elevated border-line hover:bg-subtle text-ink'
+                            }`}
+                          >
+                            <div className="space-y-0.5 min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <p className="text-xs font-semibold text-ink">
+                                  {m.label}
+                                </p>
+                                <span className="text-[10px] font-mono text-ink-3">
+                                  {m.id}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-ink-3 leading-relaxed">
+                                {m.description}
+                              </p>
+                            </div>
+                            {selected && (
+                              <Check
+                                className="w-4 h-4 text-brand-text shrink-0 mt-0.5"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <p className="text-[11px] text-ink-3 leading-relaxed">
+                      免Key公共池请勿发送个人敏感隐私信息
+                    </p>
+                  </div>
+                ) : aiConfig.provider === 'builtin' ? (
                   <div className="space-y-3.5">
                     {/* Google Gemini API Key Input (NO Base URL input) */}
                     <div className="space-y-1.5">
@@ -4357,23 +5126,16 @@ export function AiTutorWidget({
                   <div className="flex items-center gap-3">
                     <div className="w-[74px] h-[84px] shrink-0 flex items-center justify-center">
                       {shouldRenderLive2d ? (
-                        isOpen && showSettings && !suspendLive2d ? (
-                          <Live2DPetCanvas
-                            character={activeCharacter}
-                            theme={theme}
-                            reaction={effectiveCompanionReaction}
-                            reactionNonce={effectiveCompanionReactionNonce}
-                            reactionStyle={effectiveCompanionReactionStyle}
-                            wrongStyle={resolveWrongReactionStyle(activeCharacter)}
-                            isFever={isFever}
-                            patNonce={patNonce}
-                            live2dZipBlob={live2dZipBlob}
-                            widthPx={74}
-                            heightPx={84}
-                            trackGaze={true}
-                            onFallbackTo3D={handleLive2dFallback}
+                        <div className="w-[68px] h-[76px] rounded-xl bg-brand-soft/60 border border-brand-border/70 flex flex-col items-center justify-center gap-1 p-1.5 text-center">
+                          <img
+                            src={activeCharacter.avatarUrl}
+                            alt={activeCharacter.name}
+                            className="w-10 h-10 rounded-full object-cover border border-surface shadow-xs"
                           />
-                        ) : null
+                          <span className="text-[9.5px] font-medium text-brand-text leading-tight">
+                            Live2D 已启用
+                          </span>
+                        </div>
                       ) : shouldRender3DCanvas ? (
                         <Mascot3DPetCanvas
                           character={activeCharacter}
@@ -4536,23 +5298,29 @@ export function AiTutorWidget({
                       做题实时 AI 点评（默认关闭）
                     </div>
                     <p className="text-[11px] text-ink-3 leading-relaxed">
-                      开启后每次在刷题页作答完毕将弹出 1～2 句角色气泡点评；关闭时绝不消耗 API 额度，推荐搭配 Flash Lite 等轻量化模型。
+                      {aiConfig.provider === 'site_free'
+                        ? '为保障免Key公共池每日额度，实时点评仅在使用「Gemini Key」或「自定义渠道」时可用。'
+                        : '开启后每次在刷题页作答完毕将弹出 1～2 句角色气泡点评；关闭时绝不消耗 API 额度，推荐搭配 Flash Lite 等轻量化模型。'}
                     </p>
                   </div>
                   <button
                     type="button"
                     role="switch"
-                    aria-checked={liveAiComment}
-                    onClick={onToggleLiveAiComment}
+                    aria-checked={aiConfig.provider === 'site_free' ? false : liveAiComment}
+                    onClick={handleToggleLiveAiCommentGuarded}
                     className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
-                      liveAiComment
+                      aiConfig.provider === 'site_free'
+                        ? 'bg-subtle border-line opacity-55'
+                        : liveAiComment
                         ? 'bg-brand border-brand'
                         : 'bg-subtle border-line'
                     }`}
                   >
                     <span
                       className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
-                        liveAiComment ? 'translate-x-4' : 'translate-x-0.5'
+                        aiConfig.provider !== 'site_free' && liveAiComment
+                          ? 'translate-x-4'
+                          : 'translate-x-0.5'
                       }`}
                     />
                   </button>
@@ -4569,11 +5337,11 @@ export function AiTutorWidget({
                 </div>
               </div>
             ) : showTavernPanel ? (
-              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 space-y-4">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-4 py-4 space-y-4">
                 <div>
                   <h3 className="text-sm font-semibold text-ink flex items-center gap-1.5">
-                    <Coffee className="w-4 h-4 text-brand-text" aria-hidden="true" />
-                    酒馆设定 · 用户人设与轻量世界书
+                    <Sparkles className="w-4 h-4 text-brand-text" aria-hidden="true" />
+                    角色扮演设定 · 用户人设与轻量世界书
                   </h3>
                   <p className="text-[11px] text-ink-3 mt-0.5 leading-relaxed">
                     让 {activeCharacter.name} 与所有伴学角色自然记住你的称呼与身份设定；世界书仅在最近 3 轮对话命中关键词时才注入，节省额度。
@@ -4646,7 +5414,7 @@ export function AiTutorWidget({
                         轻量世界书（Lorebook · {tavernStore.lorebook.length} 条）
                       </h4>
                       <p className="text-[10.5px] text-ink-3">
-                        导入 SillyTavern 角色卡附带的世界书也会自动归入这里
+                        导入角色卡附带的世界书也会自动归入这里
                       </p>
                     </div>
                     <button
@@ -4718,7 +5486,7 @@ export function AiTutorWidget({
 
                   {tavernStore.lorebook.length === 0 ? (
                     <p className="text-[11px] text-ink-3 text-center py-3">
-                      暂无世界书词条，点击右上角「新增词条」或导入 SillyTavern 角色卡即可添加。
+                      暂无世界书词条，点击右上角「新增词条」或导入角色卡即可添加。
                     </p>
                   ) : (
                     <div className="space-y-2">
@@ -4897,7 +5665,7 @@ export function AiTutorWidget({
 
                 {/* Scrollable Multi-Turn Message Thread (Maximized Height on Mobile) */}
                 <div
-                  className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 py-3 space-y-3.5"
+                  className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-3.5 py-3 space-y-3.5"
                   aria-live="polite"
                 >
                   {messages.length === 0 ? (
@@ -4994,7 +5762,7 @@ export function AiTutorWidget({
                         </div>
                         <p className="text-[11px] text-ink-3 leading-relaxed">
                           {chatMode === 'casual'
-                            ? '自由闲聊已就绪：无需绑定题目，支持用 *动作* 互动；右上「酒馆」可配置你的人设与世界书～'
+                            ? '自由闲聊已就绪：无需绑定题目，支持用 *动作* 互动；右上「角色扮演」可配置你的人设与世界书～'
                             : chatMode === 'feynman'
                             ? '费曼模式已就绪：点上方「开始拷打本题」让我扮演迷糊同学向你追问，讲清楚即可获得 S/A/B/C 评级与高额亲密度！'
                             : '点击左上角角色可切换 2D 纸片人 / Live2D / 自定义 .vrm·.glb 模型与试播动作；双击悬浮学伴还能摸头互动哦～'}
@@ -5492,8 +6260,9 @@ export function AiTutorWidget({
 
                 {/* Compact Input Composer with + Image/File Multimodal Menu */}
                 <div
+                  data-testid="ai-tutor-composer-footer"
                   className={`px-3 pt-2.5 border-t border-line bg-surface shrink-0 space-y-2 ${
-                    isMobileKeyboardOpen
+                    !isDesktopWindow && (isComposerFocused || isMobileKeyboardOpen)
                       ? 'pb-2'
                       : 'pb-[max(10px,env(safe-area-inset-bottom))]'
                   }`}
@@ -5727,6 +6496,7 @@ export function AiTutorWidget({
                       onFocus={() => {
                         clearBlurRecheckTimers();
                         composerFocusedRef.current = true;
+                        setIsComposerFocused(true);
                         syncMobileVisualViewport();
                         blurRecheckTimersRef.current.push(
                           window.setTimeout(() => syncMobileVisualViewport(), 60),
@@ -5736,6 +6506,7 @@ export function AiTutorWidget({
                       onBlur={() => {
                         clearBlurRecheckTimers();
                         composerFocusedRef.current = false;
+                        setIsComposerFocused(false);
                         syncMobileVisualViewport();
                         blurRecheckTimersRef.current.push(
                           window.setTimeout(() => syncMobileVisualViewport(), 150),

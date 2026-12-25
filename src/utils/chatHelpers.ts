@@ -5,8 +5,10 @@ import type {
   ChapterInfo,
   ChatActionMode,
   ChatModelTier,
+  OrbDockedEdge,
   OrbPosition,
   Question,
+  SiteFreeGeminiModel,
   UiTheme,
   UserStudyState,
 } from '../types/quiz';
@@ -25,7 +27,8 @@ import {
 } from './appearanceDnaHelpers';
 import {
   MISSING_GEMINI_KEY_ERROR,
-  resolveEffectiveGeminiModel,
+  isGeminiProviderMode,
+  resolveGeminiExecutionConfig,
   streamGeminiGenerateContent,
 } from './geminiClient';
 import { buildChatSystemInstruction } from './aiPrompts';
@@ -315,6 +318,28 @@ export function parseBattleReportText(rawText: string): ParsedBattleReport {
   };
 }
 
+export interface SiteFreeModelOption {
+  id: SiteFreeGeminiModel;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export const SITE_FREE_GEMINI_MODELS: SiteFreeModelOption[] = [
+  {
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash Lite',
+    shortLabel: '3.5 FL · 公益直连',
+    description: '响应极速、每日额度充足，适合日常解题、口诀记忆、AI 导题与修题',
+  },
+  {
+    id: 'gemini-3.1-flash-lite',
+    label: 'Gemini 3.1 Flash Lite',
+    shortLabel: '3.1 FL · 轻量极速',
+    description: '独立免费额度池，延迟更低，与 3.5 Flash Lite 互补切换',
+  },
+];
+
 export interface BuiltinModelOption {
   id: BuiltinGeminiModel;
   label: string;
@@ -333,7 +358,7 @@ export const BUILTIN_GEMINI_MODELS: BuiltinModelOption[] = [
     id: 'gemini-4-helium',
     label: 'Gemini 4 Helium',
     shortLabel: 'Helium · 深度',
-    description: '更深度的长上下文理解与细腻表达，适合复杂知识串联与沉浸式酒馆自由对话',
+    description: '更深度的长上下文理解与细腻表达，适合复杂知识串联与沉浸式角色扮演自由对话',
   },
   {
     id: 'gemini-2.5-pro',
@@ -350,8 +375,17 @@ export const BUILTIN_GEMINI_MODELS: BuiltinModelOption[] = [
 ];
 
 export function formatGeminiModelDisplayName(
-  config: Pick<AiProviderConfig, 'builtinModel' | 'geminiCustomModel'>
+  config: Pick<AiProviderConfig, 'builtinModel' | 'geminiCustomModel'> &
+    Partial<Pick<AiProviderConfig, 'provider' | 'siteFreeModel'>>
 ): string {
+  if (config.provider === 'site_free') {
+    const freeModelId =
+      config.siteFreeModel === 'gemini-3.1-flash-lite'
+        ? 'gemini-3.1-flash-lite'
+        : 'gemini-3.5-flash-lite';
+    const found = SITE_FREE_GEMINI_MODELS.find((m) => m.id === freeModelId);
+    return found ? found.label : 'Gemini 3.5 Flash Lite';
+  }
   const override = (config.geminiCustomModel ?? '').trim().replace(/^models\//i, '');
   if (override) return override;
   const preset = BUILTIN_GEMINI_MODELS.find((m) => m.id === config.builtinModel);
@@ -392,37 +426,193 @@ export const CUSTOM_CHANNEL_PRESETS: CustomChannelPreset[] = [
   },
 ];
 
+export interface OrbClampDimensions {
+  width: number;
+  height: number;
+}
+
+export interface OrbBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+export const ORB_EDGE_MARGIN_PX = 4;
+export const ORB_DOCK_ENTER_OVERSHOOT_PX = 38;
+export const ORB_DOCK_EXIT_OVERSHOOT_PX = 30;
+export const ORB_RUBBER_BAND_FACTOR = 0.28;
+export const ORB_DOCK_PULL_OUT_THRESHOLD_PX = 28;
+
+export function getOrbHorizontalBleedPx(orbWidth: number): number {
+  return Math.round(Math.max(0, orbWidth) * 0.24);
+}
+
+export function clampDockedTabY(y: number, viewportHeight: number): number {
+  const minY = 56;
+  const maxY = Math.max(minY, viewportHeight - 110);
+  return Math.round(Math.min(maxY, Math.max(minY, y)));
+}
+
+export function getOrbBounds(
+  viewportWidth: number,
+  viewportHeight: number,
+  orbSize: number | OrbClampDimensions = 58,
+  margin = 16,
+  topSafeOffset = 8,
+  horizontalBleedPx = 0,
+  bottomSafeOffset = margin
+): OrbBounds {
+  const orbWidth = typeof orbSize === 'number' ? orbSize : orbSize.width;
+  const orbHeight = typeof orbSize === 'number' ? orbSize : orbSize.height;
+  const bleed = Math.max(0, horizontalBleedPx);
+  const rawMinX = margin - bleed;
+  const rawMaxX = viewportWidth - orbWidth - margin + bleed;
+  const minX = Math.min(rawMinX, rawMaxX);
+  const maxX = Math.max(rawMinX, rawMaxX);
+  const minY = topSafeOffset;
+  const maxY = Math.max(
+    topSafeOffset,
+    viewportHeight - orbHeight - bottomSafeOffset
+  );
+  return { minX, maxX, minY, maxY };
+}
+
 export function clampOrbPosition(
   pos: OrbPosition,
   viewportWidth: number,
   viewportHeight: number,
-  orbSize = 58,
+  orbSize: number | OrbClampDimensions = 58,
   margin = 16,
-  topSafeOffset = 8
+  topSafeOffset = 8,
+  horizontalBleedPx = 0,
+  bottomSafeOffset = margin
 ): OrbPosition {
-  const maxX = Math.max(margin, viewportWidth - orbSize - margin);
-  const maxY = Math.max(topSafeOffset, viewportHeight - orbSize - margin);
+  const { minX, maxX, minY, maxY } = getOrbBounds(
+    viewportWidth,
+    viewportHeight,
+    orbSize,
+    margin,
+    topSafeOffset,
+    horizontalBleedPx,
+    bottomSafeOffset
+  );
+  const clamped: OrbPosition = {
+    x: Math.round(Math.min(maxX, Math.max(minX, pos.x))),
+    y: Math.round(Math.min(maxY, Math.max(minY, pos.y))),
+  };
+  if (pos.dockedEdge !== undefined) {
+    clamped.dockedEdge = pos.dockedEdge;
+  }
+  return clamped;
+}
+
+export interface OrbEdgeDragResult {
+  clampedX: number;
+  clampedY: number;
+  rubberOffsetX: number;
+  overshootPx: number;
+  overshootEdge: OrbDockedEdge | null;
+  nextDockPreview: OrbDockedEdge | null;
+}
+
+export function evaluateOrbEdgeDrag(params: {
+  rawX: number;
+  rawY: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  orbWidth: number;
+  orbHeight: number;
+  prevDockPreview: OrbDockedEdge | null;
+  margin?: number;
+  topSafeOffset?: number;
+  bottomSafeOffset?: number;
+}): OrbEdgeDragResult {
+  const margin = params.margin ?? ORB_EDGE_MARGIN_PX;
+  const topSafeOffset = params.topSafeOffset ?? 8;
+  const bottomSafeOffset = params.bottomSafeOffset ?? 8;
+  const bleed = getOrbHorizontalBleedPx(params.orbWidth);
+  const bounds = getOrbBounds(
+    params.viewportWidth,
+    params.viewportHeight,
+    { width: params.orbWidth, height: params.orbHeight },
+    margin,
+    topSafeOffset,
+    bleed,
+    bottomSafeOffset
+  );
+
+  const clampedX = Math.round(
+    Math.min(bounds.maxX, Math.max(bounds.minX, params.rawX))
+  );
+  const clampedY = Math.round(
+    Math.min(bounds.maxY, Math.max(bounds.minY, params.rawY))
+  );
+
+  let overshootEdge: OrbDockedEdge | null = null;
+  let overshootPx = 0;
+
+  if (params.rawX < bounds.minX) {
+    overshootEdge = 'left';
+    overshootPx = bounds.minX - params.rawX;
+  } else if (params.rawX > bounds.maxX) {
+    overshootEdge = 'right';
+    overshootPx = params.rawX - bounds.maxX;
+  }
+
+  const dampedMag =
+    overshootPx > 0
+      ? Math.min(44, Math.round(overshootPx * ORB_RUBBER_BAND_FACTOR))
+      : 0;
+  const rubberOffsetX =
+    overshootEdge === 'left'
+      ? -dampedMag
+      : overshootEdge === 'right'
+      ? dampedMag
+      : 0;
+
+  let nextDockPreview: OrbDockedEdge | null = null;
+  if (overshootEdge) {
+    if (overshootPx > ORB_DOCK_ENTER_OVERSHOOT_PX) {
+      nextDockPreview = overshootEdge;
+    } else if (
+      params.prevDockPreview === overshootEdge &&
+      overshootPx > ORB_DOCK_EXIT_OVERSHOOT_PX
+    ) {
+      nextDockPreview = overshootEdge;
+    }
+  }
+
   return {
-    x: Math.round(Math.min(maxX, Math.max(margin, pos.x))),
-    y: Math.round(Math.min(maxY, Math.max(topSafeOffset, pos.y))),
+    clampedX,
+    clampedY,
+    rubberOffsetX,
+    overshootPx,
+    overshootEdge,
+    nextDockPreview,
   };
 }
 
 export function getDefaultOrbPosition(
   viewportWidth: number,
   viewportHeight: number,
-  orbSize = 58,
-  margin = 20
+  orbSize: number | OrbClampDimensions = 58,
+  margin = 20,
+  horizontalBleedPx = 0
 ): OrbPosition {
+  const orbWidth = typeof orbSize === 'number' ? orbSize : orbSize.width;
+  const orbHeight = typeof orbSize === 'number' ? orbSize : orbSize.height;
   return clampOrbPosition(
     {
-      x: viewportWidth - orbSize - margin,
-      y: viewportHeight - orbSize - margin - 12,
+      x: viewportWidth - orbWidth - margin + Math.round(horizontalBleedPx * 0.5),
+      y: viewportHeight - orbHeight - margin - 12,
     },
     viewportWidth,
     viewportHeight,
     orbSize,
-    16
+    Math.min(16, margin),
+    8,
+    horizontalBleedPx
   );
 }
 
@@ -435,11 +625,20 @@ export function buildQuestionContextPayload(
     activeCtx;
   const hideAnswer = actionMode === 'hint';
 
+  const subStemSuffix =
+    question.type === 'matching' &&
+    Array.isArray(question.subQuestions) &&
+    question.subQuestions.length > 0
+      ? `\n【配伍小题】\n${question.subQuestions
+          .map((sq, idx) => `${idx + 1}. ${sq.stem}`)
+          .join('\n')}`
+      : '';
+
   return {
     order: question.order,
     chapterLabel: question.chapterLabel,
     typeLabel: getQuestionTypeLabel(question.type),
-    stem: question.stem,
+    stem: `${question.stem}${subStemSuffix}`,
     options: question.options,
     submitted,
     selectedKeys,
@@ -590,14 +789,22 @@ export async function callAiSingleResponse(params: {
     preferLiteBuiltin,
   } = params;
 
-  if (aiConfig.provider === 'builtin') {
-    const apiKey = (aiConfig.geminiApiKey ?? '').trim();
-    if (!apiKey) {
+  if (actionMode === 'live_comment' && aiConfig.provider === 'site_free') {
+    throw new Error(
+      '为保障免Key公共池每日额度，实时点评仅在使用「Gemini Key」或「自定义渠道」时可用。'
+    );
+  }
+
+  if (isGeminiProviderMode(aiConfig.provider)) {
+    const execCfg = resolveGeminiExecutionConfig(aiConfig);
+    if (!execCfg.useSiteFree && !execCfg.apiKey) {
       throw new Error(MISSING_GEMINI_KEY_ERROR);
     }
-    const targetModel = preferLiteBuiltin
+    const targetModel = execCfg.useSiteFree
+      ? execCfg.model
+      : preferLiteBuiltin
       ? 'gemini-3.1-flash-lite'
-      : resolveEffectiveGeminiModel(aiConfig);
+      : execCfg.model;
     const systemInstruction = buildChatSystemInstruction({
       bankName,
       chatMode: 'normal',
@@ -607,9 +814,11 @@ export async function callAiSingleResponse(params: {
       studySnapshot: null,
     });
     const { fullText } = await streamGeminiGenerateContent({
-      apiKey,
+      apiKey: execCfg.apiKey,
       model: targetModel,
-      preferProxy: aiConfig.geminiUseProxy !== false,
+      preferProxy: execCfg.preferProxy,
+      useSiteFree: execCfg.useSiteFree,
+      purpose: actionMode,
       systemInstruction,
       contents: messages.slice(-16).map((m) => ({
         role: m.role,

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   AlertTriangle,
@@ -28,6 +29,7 @@ import {
   questionToRepairInput,
   type RepairedQuestionSuggestion,
 } from '../utils/questionRepair';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 interface BankAuditModalProps {
   open: boolean;
@@ -68,6 +70,7 @@ export function BankAuditModal({
   onCloneBuiltinAndApply,
   onUndoLastRepair,
 }: BankAuditModalProps) {
+  useBodyScrollLock(Boolean(open && bank));
   const [scope, setScope] = useState<AuditScope>('issues_only');
   const [localFilter, setLocalFilter] = useState<'issues' | 'all'>('issues');
   const [showLocalList, setShowLocalList] = useState(true);
@@ -129,7 +132,9 @@ export function BankAuditModal({
   }, [open, isScanning, onClose]);
 
   const customChannelReady =
-    aiConfig.provider === 'builtin'
+    aiConfig.provider === 'site_free'
+      ? true
+      : aiConfig.provider === 'builtin'
       ? (aiConfig.geminiApiKey ?? '').trim().length > 0
       : aiConfig.customBaseUrl.trim().length > 0 &&
         aiConfig.customApiKey.trim().length > 0 &&
@@ -353,9 +358,11 @@ export function BankAuditModal({
       ? Math.round(((completedCount + failedCount) / batches.length) * 100)
       : 0;
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-5 bg-black/55 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[65] flex items-center justify-center p-2.5 sm:p-5 bg-black/55 backdrop-blur-[2px] touch-none"
       role="dialog"
       aria-modal="true"
       aria-label="AI 全库体检工作台"
@@ -368,7 +375,7 @@ export function BankAuditModal({
         className="w-full max-w-4xl max-h-[92dvh] bg-surface border border-line rounded-2xl shadow-2xl flex flex-col overflow-hidden text-ink"
       >
         {/* Header */}
-        <header className="px-4 sm:px-6 py-3.5 border-b border-line bg-surface shrink-0 space-y-2.5">
+        <header className="px-4 sm:px-6 py-3.5 border-b border-line bg-surface shrink-0 touch-none space-y-2.5">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-9 h-9 rounded-xl bg-brand-soft border border-brand-border flex items-center justify-center shrink-0">
@@ -457,7 +464,7 @@ export function BankAuditModal({
         </header>
 
         {/* Scrollable Body */}
-        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-4 sm:px-6 py-4 space-y-4">
           {undoBanner && (
             <div className="p-3 rounded-xl bg-ok-bg border border-ok-border text-xs text-ok-text flex items-center gap-2">
               <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -532,7 +539,7 @@ export function BankAuditModal({
                     ✓ 本地质检未发现异常题或缺失解析题。如需核对学科知识点准确性，可在下方启动「全库分批深度核校」。
                   </p>
                 ) : (
-                  <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1">
+                  <div className="max-h-52 min-h-0 overflow-y-auto overscroll-y-contain space-y-1.5 pr-1">
                     {(localFilter === 'issues' ? issueTargets : bank.questions).map(
                       (q) => {
                         const rep = localAudit.reportsById[q.id];
@@ -964,6 +971,102 @@ export function BankAuditModal({
                               })}
                             </div>
                           )}
+                          {sug.type === 'matching' && (
+                            <div className="space-y-2">
+                              <span className="block font-medium text-ink-2">
+                                建议共用选项与各小题答案
+                              </span>
+                              <div className="space-y-1">
+                                {sug.options.map((opt, idx) => (
+                                  <div key={opt.key} className="flex items-center gap-2">
+                                    <span className="w-7 h-7 rounded border border-line bg-surface text-ink-2 font-mono font-semibold flex items-center justify-center shrink-0">
+                                      {opt.key}
+                                    </span>
+                                    <input
+                                      type="text"
+                                      value={opt.text}
+                                      onChange={(e) =>
+                                        setSuggestionsById((prev) => ({
+                                          ...prev,
+                                          [q.id]: {
+                                            ...sug,
+                                            options: sug.options.map((o, j) =>
+                                              j === idx
+                                                ? { ...o, text: e.target.value }
+                                                : o
+                                            ),
+                                          },
+                                        }))
+                                      }
+                                      className="flex-1 h-7 px-2 text-xs bg-surface border border-line rounded focus:outline-none focus:border-brand"
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+                              {sug.subQuestions && sug.subQuestions.length > 0 && (
+                                <div className="space-y-1 pt-1">
+                                  {sug.subQuestions.map((sq, sqIdx) => (
+                                    <div key={sq.id || sqIdx} className="flex items-center gap-2">
+                                      <span className="font-mono font-semibold text-brand-text shrink-0">
+                                        ({sqIdx + 1})
+                                      </span>
+                                      <input
+                                        type="text"
+                                        value={sq.stem}
+                                        onChange={(e) =>
+                                          setSuggestionsById((prev) => ({
+                                            ...prev,
+                                            [q.id]: {
+                                              ...sug,
+                                              subQuestions: (sug.subQuestions ?? []).map(
+                                                (s, j) =>
+                                                  j === sqIdx
+                                                    ? { ...s, stem: e.target.value }
+                                                    : s
+                                              ),
+                                            },
+                                          }))
+                                        }
+                                        className="flex-1 h-7 px-2 text-xs bg-surface border border-line rounded focus:outline-none focus:border-brand"
+                                      />
+                                      <select
+                                        value={sq.answer}
+                                        onChange={(e) =>
+                                          setSuggestionsById((prev) => {
+                                            const nextSubs = (sug.subQuestions ?? []).map(
+                                              (s, j) =>
+                                                j === sqIdx
+                                                  ? { ...s, answer: e.target.value }
+                                                  : s
+                                            );
+                                            const nextSummary = nextSubs
+                                              .map((s, i) => `${i + 1}.${s.answer}`)
+                                              .join(' ');
+                                            return {
+                                              ...prev,
+                                              [q.id]: {
+                                                ...sug,
+                                                subQuestions: nextSubs,
+                                                correctAnswers: nextSubs.map((s) => s.answer),
+                                                answerSummary: nextSummary,
+                                              },
+                                            };
+                                          })
+                                        }
+                                        className="w-14 h-7 px-1 text-xs font-mono font-semibold bg-surface border border-line rounded cursor-pointer"
+                                      >
+                                        {sug.options.map((o) => (
+                                          <option key={o.key} value={o.key}>
+                                            {o.key}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                             <div className="space-y-1">
                               <label className="block font-medium text-ink-2">
@@ -1055,6 +1158,7 @@ export function BankAuditModal({
           )}
         </footer>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

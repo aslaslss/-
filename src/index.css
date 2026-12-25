@@ -1,9 +1,9 @@
 @import "tailwindcss";
 
 @theme inline {
-  --font-sans: "Plus Jakarta Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-display: "Plus Jakarta Sans", "Noto Sans SC", sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 
   --color-canvas: var(--app-canvas);
   --color-surface: var(--app-surface);
@@ -165,44 +165,44 @@
 }
 
 [data-theme="midnight"] {
-  --app-canvas: #090B10;
-  --app-surface: #11141C;
-  --app-subtle: #181D29;
-  --app-elevated: #141822;
-  --app-line: #232A3B;
-  --app-line-soft: #1B2130;
-  --app-ink: #EEF2FA;
-  --app-ink-2: #B9C4D8;
-  --app-ink-3: #7E8BA3;
-  --app-brand: #0284C7;
-  --app-brand-hover: #0369A1;
-  --app-brand-soft: #0D1E31;
-  --app-brand-text: #7DD3FC;
-  --app-brand-border: #38BDF8;
+  --app-canvas: #121214;
+  --app-surface: #1A1A1E;
+  --app-elevated: #222228;
+  --app-subtle: #2A2A31;
+  --app-line: #2E2E36;
+  --app-line-soft: #24242B;
+  --app-ink: #E5E6EB;
+  --app-ink-2: #B0B2BC;
+  --app-ink-3: #747785;
+  --app-brand: #5B82F6;
+  --app-brand-hover: #4A72E8;
+  --app-brand-soft: #1C2333;
+  --app-brand-text: #8FB2FF;
+  --app-brand-border: #364766;
 
-  --app-ok-bg: #0B2520;
-  --app-ok-border: #2DD4BF;
-  --app-ok-text: #5EEAD4;
-  --app-ok-solid: #0D9488;
+  --app-ok-bg: #13241F;
+  --app-ok-border: #2B6B57;
+  --app-ok-text: #6EE7B7;
+  --app-ok-solid: #10B981;
 
-  --app-err-bg: #2A1219;
-  --app-err-border: #FB7185;
+  --app-err-bg: #29161B;
+  --app-err-border: #7D3646;
   --app-err-text: #FDA4AF;
   --app-err-solid: #E11D48;
 
-  --app-star-bg: #241D0F;
-  --app-star-border: #F59E0B;
+  --app-star-bg: #261F13;
+  --app-star-border: #755829;
   --app-star-text: #FCD34D;
 
-  /* Combo Frameless Fire VFX — Midnight 苍蓝冷焰 */
-  --flame-core: #F0F9FF;
-  --flame-mid: #38BDF8;
-  --flame-tail: #0284C7;
-  --flame-glow: rgba(56, 189, 248, 0.85);
-  --flame-glow-deep: rgba(2, 132, 199, 0.72);
-  --flame-spark: #BAE6FD;
-  --flame-label: #7DD3FC;
-  --flame-stroke: rgba(9, 14, 26, 0.75);
+  /* Combo Frameless Fire VFX — Midnight 星夜靛蓝焰 */
+  --flame-core: #F5F7FF;
+  --flame-mid: #7BA3FF;
+  --flame-tail: #4F7DF3;
+  --flame-glow: rgba(91, 130, 246, 0.72);
+  --flame-glow-deep: rgba(79, 125, 243, 0.56);
+  --flame-spark: #C7D8FF;
+  --flame-label: #93B4FF;
+  --flame-stroke: rgba(18, 18, 20, 0.78);
   --flame-blend: screen;
   color-scheme: dark;
 }
@@ -265,7 +265,6 @@
 
   h1, h2, h3, h4 {
     font-family: var(--font-display);
-    text-wrap: balance;
   }
 
   button, [role="button"] {
@@ -276,6 +275,54 @@
   [data-theme="kuromi"] body,
   [data-theme="midnight"] body {
     letter-spacing: 0.01em;
+  }
+
+  /* Matte Graphite Dark (midnight) tactile top-edge highlight & pure neutral native controls */
+  [data-theme="midnight"] header,
+  [data-theme="midnight"] article,
+  [data-theme="midnight"] [role="dialog"] > div {
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+  }
+
+  [data-theme="midnight"] select,
+  [data-theme="midnight"] option {
+    background-color: #1A1A1E;
+    color: #E5E6EB;
+  }
+
+  [data-theme="midnight"] ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  [data-theme="midnight"] ::-webkit-scrollbar-track {
+    background: #141417;
+  }
+
+  [data-theme="midnight"] ::-webkit-scrollbar-thumb {
+    background-color: #303038;
+    border-radius: 9999px;
+    border: 2px solid #141417;
+  }
+
+  [data-theme="midnight"] ::-webkit-scrollbar-thumb:hover {
+    background-color: #42424E;
+  }
+
+  [data-theme="midnight"] * {
+    scrollbar-color: #303038 #141417;
+  }
+
+  /* Mobile bank switcher bar in midnight: calm neutral outer container so only the right action pill carries brand accent */
+  [data-theme="midnight"] [data-testid="mobile-bank-switcher-bar"] {
+    background-color: var(--app-surface);
+    border-color: var(--app-line);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+  }
+
+  [data-theme="midnight"] [data-testid="mobile-bank-switcher-bar"]:hover {
+    border-color: var(--app-brand-border);
+    background-color: var(--app-elevated);
   }
 }
 
@@ -653,7 +700,7 @@
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: none;
   }
 }
 
@@ -668,7 +715,7 @@
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: none;
   }
 }
 
@@ -688,7 +735,7 @@
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: none;
   }
 }
 
@@ -697,7 +744,6 @@
     var(--card-enter-duration, 120ms)
     cubic-bezier(0.16, 1, 0.3, 1)
     both;
-  will-change: transform, opacity;
 }
 
 @keyframes practice-content-fade-in-kf {
@@ -720,7 +766,7 @@
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: none;
   }
 }
 
@@ -735,7 +781,7 @@
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: none;
   }
 }
 
@@ -750,7 +796,7 @@
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: none;
   }
 }
 
@@ -765,7 +811,7 @@
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: none;
   }
 }
 

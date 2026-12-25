@@ -1,6 +1,7 @@
 import { type CSSProperties, useEffect } from 'react';
 import { BookHeart, Crown, Heart, Sparkles, X } from 'lucide-react';
 import type { LevelUpCelebrationData } from '../types/companion';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 interface AffinityLevelUpModalProps {
   data: LevelUpCelebrationData | null;
@@ -21,6 +22,8 @@ export function AffinityLevelUpModal({
   onClose,
   onGoMemoir,
 }: AffinityLevelUpModalProps) {
+  useBodyScrollLock(Boolean(data));
+
   useEffect(() => {
     if (!data) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -41,7 +44,7 @@ export function AffinityLevelUpModal({
       aria-modal="true"
       aria-label={`羁绊升级至 Lv.${newLevel.level} ${newLevel.title}`}
       onClick={onClose}
-      className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-black/72 backdrop-blur-[3px] overflow-hidden"
+      className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-black/72 backdrop-blur-[3px] overflow-hidden touch-none"
     >
       {/* Rotating Radial Golden God-Rays */}
       <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">

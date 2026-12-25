@@ -5,6 +5,7 @@ import {
   getMotionCtxApiSnippetsForMode,
   type MotionDisplayMode,
 } from '../utils/motionScriptRuntime';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 export interface MotionApiDrawerProps {
   open: boolean;
@@ -48,6 +49,8 @@ export function MotionApiDrawer({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
+  useBodyScrollLock(open);
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -89,7 +92,7 @@ export function MotionApiDrawer({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[85] flex justify-end bg-black/35 backdrop-blur-[1px]"
+      className="fixed inset-0 z-[85] flex justify-end bg-black/35 backdrop-blur-[1px] touch-none"
       role="dialog"
       aria-modal="true"
       aria-label="ctx Engine 全部参数说明"
@@ -99,7 +102,7 @@ export function MotionApiDrawer({
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-sm sm:max-w-[420px] h-full bg-surface border-l border-line shadow-2xl flex flex-col text-ink"
       >
-        <header className="px-4 py-3.5 border-b border-line flex items-center justify-between gap-2 shrink-0 bg-surface">
+        <header className="px-4 py-3.5 border-b border-line flex items-center justify-between gap-2 shrink-0 bg-surface touch-none">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <BookOpen
@@ -124,7 +127,7 @@ export function MotionApiDrawer({
           </button>
         </header>
 
-        <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-2">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-3.5 space-y-2">
           {apiSnippets.map((item) => {
             const isCopied = copiedId === item.id;
             return (

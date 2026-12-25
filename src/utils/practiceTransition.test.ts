@@ -24,7 +24,8 @@ test('resolveTypeSwitchTransition resolves directional slide based on tab order'
   assert.equal(resolveTypeSwitchTransition('case', 'term'), 'type-prev');
   assert.equal(resolveTypeSwitchTransition('term', 'all'), 'type-prev');
   assert.equal(resolveTypeSwitchTransition('single', 'single'), 'jump');
-  assert.equal(PRACTICE_TYPE_ORDER.length, 7);
+  assert.equal(resolveTypeSwitchTransition('multiple', 'matching'), 'type-next');
+  assert.equal(PRACTICE_TYPE_ORDER.length, 8);
 });
 
 test('resolveIndexTransition resolves forward, backward, and unchanged indices', () => {

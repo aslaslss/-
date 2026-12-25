@@ -7,6 +7,9 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, type Content } from '@google/genai';
+import { registerChatRoomRoutes } from './serverChatRoom.ts';
+import { registerHubRoutes } from './serverHub.ts';
+import { registerPublicGeminiRoutes } from './serverPublicGemini.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -152,6 +155,8 @@ interface ExtractQuestionsBody {
   fillMissingExplanation?: unknown;
   allowAiCompletion?: unknown;
   fixedChapter?: unknown;
+  maxOutputTokens?: unknown;
+  stream?: unknown;
 }
 
 interface RepairQuestionsBody {
@@ -162,6 +167,20 @@ interface RepairQuestionsBody {
   scopeMode?: unknown;
   userHint?: unknown;
   bankName?: unknown;
+  maxOutputTokens?: unknown;
+}
+
+function clampMaxOutputTokens(raw: unknown, fallback = 65536): number {
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  return Math.max(2048, Math.min(65536, Math.floor(num)));
+}
+
+function parseOptionalExplicitMaxTokens(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return undefined;
+  return Math.max(2048, Math.min(65536, Math.floor(num)));
 }
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -905,29 +924,35 @@ function buildQuestionExtractionPrompt(
     '   - `single` 单选题的 `correctAnswers` 必须且只能是 1 个大写字母（如 `["B"]`）；',
     '   - `multiple` 多选题的 `correctAnswers` 必须按字母升序去重（如 `["A","C","D"]`）；',
     '   - `sourceNumber`：若原文/截图中该题带有明确题号（如 12. 或 (12) 或 第12题），请返回纯整数 `12`（用于自动回填文末参考答案）；无明确题号则返回 `null`。',
-    '4. 每道题必须严格归类为以下 6 种题型之一（`type` 字段仅允许以下 6 个英文枚举值）：',
+    '4. 每道题必须严格归类为以下 7 种题型之一（`type` 字段仅允许以下 7 个英文枚举值）：',
     '   - "single"（单选题）',
     '   - "multiple"（多选题）',
+    '   - "matching"（配伍题 / B1 型共用备选答案题）',
     '   - "fill_blank"（填空题）',
     '   - "term"（名词解释）',
     '   - "short"（简答题）',
     '   - "case"（综合计算/案例分析题）',
     '   若遇到判断题，请转为 "single"（选项 A: 正确, B: 错误）；若遇到填空题，请严格归类为 "fill_blank"，在题干 `stem` 中用 `____`（4个下划线）标出每个空位，并在 `answers` 中按空位顺序返回二维字符串数组（每个空可包含多个等价同义答案）。',
+    '   【B1 型配伍题打包铁律】：若遇到 B1 型配伍题 / 共用备选答案题（先给出 A~E 共用备选答案，下方紧跟 2 道及以上连续小题，且备选答案可被选用一次、多次或不被选用），必须将整组共用选项与下面连续小题打包为 1 道 `type: "matching"` 题目，绝不可拆成多道残缺单选题！其中 `options` 放共用 A~E 选项，`subQuestions` 放各小题对象数组，`correctAnswers` 按小题顺序放对应答案字母数组（允许重复字母如 `["C","B","C"]`）。',
     '5. 每个数组元素的 JSON 结构如下：',
     '   {',
     '     "sourceNumber": 12,',
-    '     "type": "single" | "multiple" | "fill_blank" | "term" | "short" | "case",',
+    '     "type": "single" | "multiple" | "matching" | "fill_blank" | "term" | "short" | "case",',
     '     "chapterLabel": "章节名称",',
-    '     "stem": "完整题干（去除原题号前缀，填空题空位用 ____ 标记，保留清晰数学/医学 Unicode 符号如 μ、σ、χ²、α、P < 0.05）",',
-    '     "options": [{"key": "A", "text": "纯净选项正文（不含 A. 前缀）"}], // 仅 single/multiple 填写，其余题型返回 []',
-    '     "correctAnswers": ["A"], // single 为 1 个大写字母，multiple 为升序大写字母数组，其余题型返回 []',
-    '     "answers": [["空1标准答案", "空1同义答案"]], // 仅 fill_blank 填写，非填空题返回 []',
-    '     "answerSummary": "精炼标准答案（若原文无答案且未开启补全则留空 \"\"）",',
+    '     "stem": "完整题干（去除原题号前缀；配伍题填写共用背景说明；填空题空位用 ____ 标记，保留清晰数学/医学 Unicode 符号如 μ、σ、χ²、α、P < 0.05）",',
+    '     "options": [{"key": "A", "text": "纯净选项正文（不含 A. 前缀）"}], // single/multiple/matching 填写，其余题型可省略或返回 []',
+    '     "subQuestions": [{"id": "sub-1", "stem": "配伍小题题干", "answer": "B", "explanation": ""}], // 仅 matching 填写（至少2小题），其余题型直接省略',
+    '     "correctAnswers": ["A"], // single 为 1 个大写字母，multiple 为升序大写字母数组，matching 为按小题顺序的字母数组（可重复），其余题型可省略或返回 []',
+    '     "answers": [["空1标准答案", "空1同义答案"]], // 仅 fill_blank 填写，非填空题直接省略',
+    '     "answerSummary": "精炼标准答案（配伍题如 1.B  2.A  3.B；若原文无答案且未开启补全则留空 \"\"）",',
     '     "explanation": "解析内容（若原文无解析且未开启补全则留空 \"\"）",',
     '     "keyPoint": "精炼的核心考点（10-25字）",',
-    '     "pitfall": "可选的易错提示（无则留空字符串）",',
+    '     "pitfall": "可选的易错提示（无则直接省略该字段）",',
     '     "aiCompleted": false',
     '   }',
+    '【紧凑 JSON 输出规则（大幅节省输出长度防截断）】',
+    '- 直接输出紧凑无多余缩进和换行的 JSON 数组（禁止 pretty-print 空格缩进），在保持 JSON 合法的前提下尽量精简字节；',
+    '- 非 `fill_blank` 题型省略 `"answers"` 字段；非 `matching` 题型省略 `"subQuestions"` 字段；无易错提示时省略 `"pitfall"` 字段；`aiCompleted` 为 `false` 时亦可省略。',
     chapterRule,
     completionRule,
     '6. 完整提取材料中出现的每一道有效题目，不要遗漏也不要虚构不存在的题目；如果材料中没有可提取的题目，返回空数组 `[]`。',
@@ -959,11 +984,12 @@ function buildQuestionRepairPrompt(
     '   {',
     '     "id": "原题目id",',
     '     "changed": true, // 若无需任何修改设为 false，有任意字段改动或补全设为 true',
-    '     "type": "single" | "multiple" | "fill_blank" | "term" | "short" | "case",',
+    '     "type": "single" | "multiple" | "matching" | "fill_blank" | "term" | "short" | "case",',
     '     "chapterLabel": "章节名称",',
     '     "stem": "修复后的完整题干",',
     '     "options": [{"key": "A", "text": "纯净选项正文（不含 A. 前缀）"}],',
-    '     "correctAnswers": ["A"], // single 仅1个大写字母；multiple 按字母升序；非选择题返回 []',
+    '     "subQuestions": [{"id": "sub-1", "stem": "配伍小题题干", "answer": "B", "explanation": ""}], // 仅 matching 填写，其余省略或 []',
+    '     "correctAnswers": ["A"], // single 仅1个大写字母；multiple 按字母升序；matching 按小题顺序（可重复）；非选择题返回 []',
     '     "answers": [["空1答案"]], // 仅 fill_blank 填写，非填空题返回 []',
     '     "answerSummary": "精炼标准答案",',
     '     "explanation": "清晰分步的专业解析",',
@@ -1176,6 +1202,7 @@ function getGeminiClient(): GoogleGenAI | null {
 
 async function createApp() {
   const app = express();
+  app.set('trust proxy', true);
   app.use(express.json({ limit: '16mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -1257,6 +1284,372 @@ async function createApp() {
     }
   });
 
+  const handleCustomExtractStream = async (
+    req: express.Request,
+    res: express.Response,
+    params: {
+      cfg: CustomProviderPayload;
+      images: IncomingImage[];
+      systemInstruction: string;
+      userPromptText: string;
+      explicitMaxTokens?: number;
+    }
+  ) => {
+    const { cfg, images, systemInstruction, userPromptText, explicitMaxTokens } =
+      params;
+    const urlCheck = await validateExternalBaseUrl(cfg.baseUrl);
+    if (!urlCheck.ok) {
+      res.status(400).json({ error: urlCheck.error });
+      return;
+    }
+
+    const customApiKey =
+      typeof cfg.apiKey === 'string' ? cfg.apiKey.trim() : '';
+    const customModel =
+      typeof cfg.model === 'string' ? cfg.model.trim() : '';
+    if (!customApiKey || customApiKey.length > 512) {
+      res.status(400).json({ error: '请先在 AI 设置中填写自定义渠道的 API Key。' });
+      return;
+    }
+    if (!customModel || customModel.length > 160) {
+      res.status(400).json({ error: '请先在 AI 设置中填写或选择模型名称。' });
+      return;
+    }
+
+    const userContent =
+      images.length > 0
+        ? [
+            { type: 'text', text: userPromptText },
+            ...images.map((img) => ({
+              type: 'image_url',
+              image_url: {
+                url: `data:${img.mimeType};base64,${img.data}`,
+              },
+            })),
+          ]
+        : userPromptText;
+
+    const controller = new AbortController();
+    let timeoutReason: 'idle' | 'total' | null = null;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    const resetIdleTimer = () => {
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        timeoutReason = 'idle';
+        controller.abort();
+      }, 60_000);
+    };
+    resetIdleTimer();
+    const totalTimer = setTimeout(() => {
+      timeoutReason = 'total';
+      controller.abort();
+    }, 300_000);
+
+    const onClientClose = () => {
+      if (!res.writableEnded) {
+        controller.abort();
+      }
+    };
+    res.on('close', onClientClose);
+
+    const cleanup = () => {
+      if (idleTimer !== null) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      clearTimeout(totalTimer);
+      res.off('close', onClientClose);
+    };
+
+    const extractUpstreamErrorDetail = async (upstream: Response): Promise<string> => {
+      let detail = '';
+      try {
+        const errJson = (await upstream.json()) as {
+          error?: { message?: string } | string;
+          message?: string;
+        };
+        if (typeof errJson.error === 'string') {
+          detail = errJson.error;
+        } else if (errJson.error && typeof errJson.error.message === 'string') {
+          detail = errJson.error.message;
+        } else if (typeof errJson.message === 'string') {
+          detail = errJson.message;
+        }
+      } catch {
+        // Keep generic status detail
+      }
+      return detail;
+    };
+
+    const formatCustomError = (status: number, detail: string) => {
+      if (images.length > 0 && isVisionUnsupportedMessage(status, detail)) {
+        return {
+          status: 400,
+          message: `当前自定义模型「${customModel}」可能不支持识图，请切换支持视觉的模型（或切回内置 Gemini）后重试，也可改用文本粘贴导题。`,
+        };
+      }
+      const friendly =
+        status === 401 || status === 403
+          ? '自定义渠道 API Key 无效或权限不足，请检查 AI 设置。'
+          : status === 413
+          ? '图片体积超出自定义渠道上限（413），请减少单次图片数量后重试。'
+          : status === 429
+          ? '自定义渠道触发频率或配额限制（429），请稍后重试。'
+          : `自定义渠道解析失败（HTTP ${status}）${
+              detail ? `：${detail.slice(0, 140)}` : ''
+            }`;
+      return {
+        status: status >= 400 && status < 600 ? status : 502,
+        message: friendly,
+      };
+    };
+
+    const callUpstream = (streamFlag: boolean, includeMaxTokens: boolean) =>
+      fetch(`${urlCheck.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${customApiKey}`,
+        },
+        body: JSON.stringify({
+          model: customModel,
+          messages: [
+            { role: 'system', content: systemInstruction },
+            { role: 'user', content: userContent },
+          ],
+          stream: streamFlag,
+          ...(includeMaxTokens && explicitMaxTokens !== undefined
+            ? { max_tokens: explicitMaxTokens }
+            : {}),
+        }),
+        redirect: 'error',
+        signal: controller.signal,
+      });
+
+    const beginSse = () => {
+      if (res.headersSent) return;
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+    };
+
+    const writeSse = (payload: Record<string, unknown>) => {
+      if (res.writableEnded) return;
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    try {
+      let upstream = await callUpstream(true, true);
+      let usedNonStreamFallback = false;
+
+      // If upstream rejects stream: true or max_tokens with HTTP 400, gracefully fall back to non-streaming
+      if (upstream.status === 400) {
+        const firstDetail = await extractUpstreamErrorDetail(upstream);
+        if (images.length > 0 && isVisionUnsupportedMessage(400, firstDetail)) {
+          const formatted = formatCustomError(400, firstDetail);
+          res.status(formatted.status).json({ error: formatted.message });
+          return;
+        }
+        resetIdleTimer();
+        upstream = await callUpstream(false, false);
+        usedNonStreamFallback = true;
+      }
+
+      if (!upstream.ok) {
+        const detail = await extractUpstreamErrorDetail(upstream);
+        const formatted = formatCustomError(upstream.status, detail);
+        res.status(formatted.status).json({ error: formatted.message });
+        return;
+      }
+
+      const upContentType = (upstream.headers.get('content-type') ?? '').toLowerCase();
+      if (usedNonStreamFallback || !upContentType.includes('text/event-stream')) {
+        const json = (await upstream.json()) as {
+          choices?: Array<{
+            message?: { content?: string | Array<{ text?: string }> };
+            text?: string;
+            finish_reason?: string;
+          }>;
+        };
+        const firstChoice = json.choices?.[0];
+        const rawContent = firstChoice?.message?.content;
+        const rawText =
+          typeof rawContent === 'string'
+            ? rawContent
+            : Array.isArray(rawContent)
+            ? rawContent
+                .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+                .join('')
+            : typeof firstChoice?.text === 'string'
+            ? firstChoice.text
+            : '';
+
+        if (!rawText.trim()) {
+          res.status(502).json({ error: '自定义渠道未返回有效解析内容，请重试。' });
+          return;
+        }
+
+        beginSse();
+        writeSse({ delta: rawText });
+        writeSse({
+          done: true,
+          truncated: firstChoice?.finish_reason === 'length',
+          finishReason: firstChoice?.finish_reason ?? undefined,
+        });
+        res.end();
+        return;
+      }
+
+      if (!upstream.body) {
+        res.status(502).json({ error: '自定义渠道未返回流式响应体，请重试或关闭流式提取。' });
+        return;
+      }
+
+      beginSse();
+      const reader = upstream.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let lastFinishReason = '';
+
+      const processLine = (rawLine: string) => {
+        const trimmed = rawLine.trim();
+        if (!trimmed.startsWith('data:')) return;
+        const dataStr = trimmed.slice(5).trim();
+        if (!dataStr || dataStr === '[DONE]') return;
+        let parsed: {
+          choices?: Array<{
+            delta?: { content?: string | Array<{ text?: string }> };
+            message?: { content?: string };
+            text?: string;
+            finish_reason?: string | null;
+          }>;
+          error?: { message?: string } | string;
+        };
+        try {
+          parsed = JSON.parse(dataStr);
+        } catch {
+          return;
+        }
+        if (parsed.error) {
+          const errMsg =
+            typeof parsed.error === 'string'
+              ? parsed.error
+              : parsed.error.message || '自定义渠道流式返回异常';
+          writeSse({ error: errMsg });
+          return;
+        }
+        const choice = parsed.choices?.[0];
+        if (!choice) return;
+        if (typeof choice.finish_reason === 'string' && choice.finish_reason) {
+          lastFinishReason = choice.finish_reason;
+        }
+        const deltaContent = choice.delta?.content;
+        const chunkText =
+          typeof deltaContent === 'string'
+            ? deltaContent
+            : Array.isArray(deltaContent)
+            ? deltaContent
+                .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+                .join('')
+            : typeof choice.text === 'string'
+            ? choice.text
+            : '';
+        if (chunkText) {
+          writeSse({ delta: chunkText });
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        resetIdleTimer();
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          processLine(line);
+        }
+      }
+      if (buffer.trim()) {
+        processLine(buffer);
+      }
+
+      writeSse({
+        done: true,
+        truncated: lastFinishReason === 'length',
+        finishReason: lastFinishReason || undefined,
+      });
+      res.end();
+    } catch (err) {
+      const isAbort = (err as Error)?.name === 'AbortError';
+      const errMessage = isAbort
+        ? timeoutReason === 'total'
+          ? '自定义渠道流式解析总耗时超限（300秒），建议缩短分段重试。'
+          : '自定义渠道流式解析空闲超时（连续60秒无新输出），建议重试或关闭流式提取。'
+        : '连接自定义渠道失败，请核对 HTTPS 接口地址与网络连通性。';
+      if (!res.headersSent) {
+        res.status(isAbort ? 504 : 502).json({ error: errMessage });
+      } else if (!res.writableEnded) {
+        writeSse({ error: errMessage });
+        res.end();
+      }
+    } finally {
+      cleanup();
+    }
+  };
+
+  // Streaming Custom AI Question Extraction Endpoint (SSE)
+  app.post('/api/extract-questions-stream', async (req, res) => {
+    const body = (req.body ?? {}) as ExtractQuestionsBody;
+    const textChunk =
+      typeof body.textChunk === 'string' ? body.textChunk.trim() : '';
+    const allowAiCompletion = Boolean(
+      body.allowAiCompletion ?? body.fillMissingExplanation
+    );
+    const fixedChapter =
+      typeof body.fixedChapter === 'string'
+        ? body.fixedChapter.trim().slice(0, 60)
+        : '';
+    const explicitMaxTokens = parseOptionalExplicitMaxTokens(body.maxOutputTokens);
+
+    const imgCheck = sanitizeImages(body.images);
+    if (!imgCheck.ok) {
+      res.status(400).json({ error: imgCheck.error });
+      return;
+    }
+    const images = imgCheck.images;
+
+    if (!textChunk && images.length === 0) {
+      res.status(400).json({ error: '请提供待解析的题目文本或题目截图。' });
+      return;
+    }
+    if (textChunk.length > 60000) {
+      res.status(400).json({ error: '单段文本超出长度限制（最多 60,000 字），请分段解析。' });
+      return;
+    }
+
+    const systemInstruction = buildQuestionExtractionPrompt(
+      allowAiCompletion,
+      fixedChapter
+    );
+    const userPromptText =
+      images.length > 0 && textChunk
+        ? `请识别以下 ${images.length} 张题目截图，并结合补充说明提取所有题目：\n\n${textChunk}`
+        : images.length > 0
+        ? `请仔细识别以下 ${images.length} 张图片中的所有题目、选项、公式与答案，并按规范输出 JSON 数组。`
+        : `请从以下材料中提取所有题目，并严格按规范输出 JSON 数组：\n\n${textChunk}`;
+
+    await handleCustomExtractStream(req, res, {
+      cfg: (body.customConfig ?? {}) as CustomProviderPayload,
+      images,
+      systemInstruction,
+      userPromptText,
+      explicitMaxTokens,
+    });
+  });
+
   // Multimodal AI Question Extraction Endpoint (Dual-Protocol: Gemini + Custom OpenAI-Compatible)
   app.post('/api/extract-questions', async (req, res) => {
     const body = (req.body ?? {}) as ExtractQuestionsBody;
@@ -1270,6 +1663,13 @@ async function createApp() {
       typeof body.fixedChapter === 'string'
         ? body.fixedChapter.trim().slice(0, 60)
         : '';
+    const requestedMaxOutputTokens = clampMaxOutputTokens(
+      body.maxOutputTokens,
+      65536
+    );
+    const explicitCustomMaxTokens = parseOptionalExplicitMaxTokens(
+      body.maxOutputTokens
+    );
 
     const imgCheck = sanitizeImages(body.images);
     if (!imgCheck.ok) {
@@ -1282,8 +1682,8 @@ async function createApp() {
       res.status(400).json({ error: '请提供待解析的题目文本或题目截图。' });
       return;
     }
-    if (textChunk.length > 24000) {
-      res.status(400).json({ error: '单段文本超出长度限制，请分段解析。' });
+    if (textChunk.length > 60000) {
+      res.status(400).json({ error: '单段文本超出长度限制（最多 60,000 字），请分段解析。' });
       return;
     }
 
@@ -1300,6 +1700,17 @@ async function createApp() {
 
     // === Custom OpenAI-Compatible Provider ===
     if (provider === 'custom') {
+      if (body.stream === true) {
+        await handleCustomExtractStream(req, res, {
+          cfg: (body.customConfig ?? {}) as CustomProviderPayload,
+          images,
+          systemInstruction,
+          userPromptText,
+          explicitMaxTokens: explicitCustomMaxTokens,
+        });
+        return;
+      }
+
       const cfg = (body.customConfig ?? {}) as CustomProviderPayload;
       const urlCheck = await validateExternalBaseUrl(cfg.baseUrl);
       if (!urlCheck.ok) {
@@ -1334,26 +1745,35 @@ async function createApp() {
           : userPromptText;
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 60000);
+      const timer = setTimeout(() => controller.abort(), 180_000);
 
       try {
-        const upstream = await fetch(`${urlCheck.baseUrl}/chat/completions`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${customApiKey}`,
-          },
-          body: JSON.stringify({
-            model: customModel,
-            messages: [
-              { role: 'system', content: systemInstruction },
-              { role: 'user', content: userContent },
-            ],
-            stream: false,
-          }),
-          redirect: 'error',
-          signal: controller.signal,
-        });
+        const requestCustomOnce = (includeMaxTokens: boolean) =>
+          fetch(`${urlCheck.baseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${customApiKey}`,
+            },
+            body: JSON.stringify({
+              model: customModel,
+              messages: [
+                { role: 'system', content: systemInstruction },
+                { role: 'user', content: userContent },
+              ],
+              stream: false,
+              ...(includeMaxTokens && explicitCustomMaxTokens !== undefined
+                ? { max_tokens: explicitCustomMaxTokens }
+                : {}),
+            }),
+            redirect: 'error',
+            signal: controller.signal,
+          });
+
+        let upstream = await requestCustomOnce(true);
+        if (upstream.status === 400 && explicitCustomMaxTokens !== undefined) {
+          upstream = await requestCustomOnce(false);
+        }
 
         if (!upstream.ok) {
           let detail = '';
@@ -1429,7 +1849,7 @@ async function createApp() {
         const isTimeout = (err as Error)?.name === 'AbortError';
         res.status(isTimeout ? 504 : 502).json({
           error: isTimeout
-            ? '自定义渠道解析超时（60秒熔断），建议缩短分段或点击重试。'
+            ? '自定义渠道解析超时（180秒熔断），建议开启流式提取、缩短分段或点击重试。'
             : '连接自定义渠道失败，请核对 HTTPS 接口地址与网络连通性。',
         });
       } finally {
@@ -1464,21 +1884,45 @@ async function createApp() {
 
     const callGemini = async (targetModel: string) => {
       const thinkingLevel =
-        targetModel === 'gemini-4-hydrogen' ? ThinkingLevel.LOW : undefined;
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model: targetModel,
-          contents: { parts },
-          config: {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            maxOutputTokens: 8192,
-            ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
-          },
-        }),
-        60000,
-        'AI 解析请求超时（60秒熔断），请重试该分段或切换至 Flash Lite 模型。'
-      );
+        !allowAiCompletion && targetModel === 'gemini-4-hydrogen'
+          ? ThinkingLevel.LOW
+          : undefined;
+      const invokeOnce = (withThinking: boolean) =>
+        withTimeout(
+          ai.models.generateContent({
+            model: targetModel,
+            contents: { parts },
+            config: {
+              systemInstruction,
+              responseMimeType: 'application/json',
+              maxOutputTokens: requestedMaxOutputTokens,
+              ...(withThinking && thinkingLevel
+                ? { thinkingConfig: { thinkingLevel } }
+                : {}),
+            },
+          }),
+          180_000,
+          'AI 解析请求超时（180秒熔断），请开启流式提取、重试该分段或切换至 Flash Lite 模型。'
+        );
+
+      let response;
+      try {
+        response = await invokeOnce(true);
+      } catch (err) {
+        const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+        if (
+          thinkingLevel &&
+          (msg.includes('thinkingconfig') ||
+            msg.includes('thinkinglevel') ||
+            msg.includes('thinkingbudget') ||
+            msg.includes('thinking_config') ||
+            msg.includes('thinking_level'))
+        ) {
+          response = await invokeOnce(false);
+        } else {
+          throw err;
+        }
+      }
       const finishReason = response.candidates?.[0]?.finishReason;
       const text = response.text ?? '';
       if (
@@ -1597,7 +2041,7 @@ async function createApp() {
       }
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 60000);
+      const timer = setTimeout(() => controller.abort(), 120_000);
       try {
         const upstream = await fetch(`${urlCheck.baseUrl}/chat/completions`, {
           method: 'POST',
@@ -1678,7 +2122,7 @@ async function createApp() {
         const isTimeout = (err as Error)?.name === 'AbortError';
         res.status(isTimeout ? 504 : 502).json({
           error: isTimeout
-            ? 'AI 修题超时（60秒熔断），请重试该批次。'
+            ? 'AI 修题超时（120秒熔断），请重试该批次。'
             : '连接自定义渠道失败，请检查网络或配置。',
         });
       } finally {
@@ -1691,6 +2135,10 @@ async function createApp() {
       typeof body.model === 'string' && ALLOWED_MODELS.has(body.model)
         ? body.model
         : 'gemini-4-hydrogen';
+    const requestedRepairMaxTokens = clampMaxOutputTokens(
+      body.maxOutputTokens,
+      65536
+    );
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -1710,12 +2158,12 @@ async function createApp() {
           config: {
             systemInstruction,
             responseMimeType: 'application/json',
-            maxOutputTokens: 8192,
+            maxOutputTokens: requestedRepairMaxTokens,
             ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
           },
         }),
-        60000,
-        'AI 修题请求超时（60秒熔断），请重试。'
+        120_000,
+        'AI 修题请求超时（120秒熔断），请重试。'
       );
       const finishReason = response.candidates?.[0]?.finishReason;
       const text = response.text ?? '';
@@ -1797,7 +2245,14 @@ async function createApp() {
       body.difficulty === 'basic' || body.difficulty === 'advanced'
         ? body.difficulty
         : 'standard';
-    const allowedSet = new Set(['single', 'multiple', 'term', 'short', 'case']);
+    const allowedSet = new Set([
+      'single',
+      'multiple',
+      'matching',
+      'term',
+      'short',
+      'case',
+    ]);
     const rawTypes = Array.isArray(body.allowedTypes)
       ? body.allowedTypes.filter(
           (t): t is string => typeof t === 'string' && allowedSet.has(t)
@@ -1822,6 +2277,8 @@ async function createApp() {
       single: 'single（单选题，必须提供4个选项A-D且correctAnswers为1个字母）',
       multiple:
         'multiple（多选题，必须提供4-5个选项A-E且correctAnswers为2个及以上字母）',
+      matching:
+        'matching（B1型配伍题，options提供4-5个共用备选答案A-E，subQuestions提供2-4道小题对象[{"id":"sub-1","stem":"...","answer":"B","explanation":"..."}]，correctAnswers按小题顺序给出对应字母如["B","A","B"]且允许重复）',
       term: 'term（名词解释，options为[]，correctAnswers为[]，answerSummary给出规范定义）',
       short: 'short（简答题，options为[]，correctAnswers为[]，answerSummary给出分点要点）',
       case: 'case（综合计算/案例分析，options为[]，correctAnswers为[]，answerSummary给出关键结论或计算结果，explanation给出完整步骤）',
@@ -1846,9 +2303,10 @@ async function createApp() {
       '5. 每个 JSON 对象必须包含以下字段：',
       '   - "type": 仅限上述允许的英文枚举值之一',
       '   - "chapterLabel": 所属章节或知识模块名（尽量复用参考素材中的章节名，简洁明确）',
-      '   - "stem": 清晰严谨的题干（不要在题干开头加题号）',
-      '   - "options": 选择题为 [{"key":"A","text":"..."}, ...]；非选择题为 []',
-      '   - "correctAnswers": 选择题为正确选项字母数组如 ["B"] 或 ["A","C"]；非选择题为 []',
+      '   - "stem": 清晰严谨的题干（不要在题干开头加题号；matching题写共用背景提示）',
+      '   - "options": 选择题与配伍题为 [{"key":"A","text":"..."}, ...]；其余题型为 []',
+      '   - "subQuestions": 仅 matching 配伍题必填，2-4道小题 [{"id":"sub-1","stem":"...","answer":"B","explanation":"..."}]；其余题型省略或 []',
+      '   - "correctAnswers": single/multiple为正确选项字母数组，matching为按小题顺序的字母数组（可重复）；其余题型为 []',
       '   - "answerSummary": 简明准确的标准答案摘要',
       '   - "explanation": 详实清晰的分步解析（选择题需点破干扰项为何错误）',
       '   - "keyPoint": 精炼核心考点标签（4–16字，便于归类统计）',
@@ -3488,6 +3946,19 @@ async function createApp() {
     });
   });
 
+  // Same-origin Announcements & Public Shared Repository Hub (returned engine bridges admin auth & public pool toggle)
+  const hubEngine = registerHubRoutes(app);
+
+  // Strict allowlisted public free Gemini gateway (only 3.5 Flash Lite & 3.1 Flash Lite)
+  registerPublicGeminiRoutes(app, {
+    hubBridge: {
+      storageMode: hubEngine.storageMode,
+      verifyAdminFromHeader: hubEngine.verifyAdminFromHeader,
+      getPublicPoolEnabled: hubEngine.getPublicPoolEnabled,
+      setPublicPoolEnabled: hubEngine.setPublicPoolEnabled,
+    },
+  });
+
   // Transparent same-origin proxy for /api/gemini/* (matches functions/api/gemini/[[path]].ts)
   app.all(/^\/api\/gemini\/(.+)$/, async (req, res) => {
     const corsHeaders: Record<string, string> = {
@@ -3566,10 +4037,22 @@ async function createApp() {
 
     const controller = new AbortController();
     let timedOut = false;
-    const timeoutId = setTimeout(() => {
+    let idleTimeoutId: ReturnType<typeof setTimeout> | null = null;
+    const PROXY_IDLE_TIMEOUT_MS = 120_000;
+    const PROXY_MAX_TOTAL_TIMEOUT_MS = 300_000;
+
+    const resetIdleTimeout = () => {
+      if (idleTimeoutId !== null) clearTimeout(idleTimeoutId);
+      idleTimeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, PROXY_IDLE_TIMEOUT_MS);
+    };
+    resetIdleTimeout();
+    const totalTimeoutId = setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, 120_000);
+    }, PROXY_MAX_TOTAL_TIMEOUT_MS);
 
     const onClientClose = () => {
       if (!res.writableEnded) {
@@ -3579,7 +4062,11 @@ async function createApp() {
     res.on('close', onClientClose);
 
     const cleanup = () => {
-      clearTimeout(timeoutId);
+      if (idleTimeoutId !== null) {
+        clearTimeout(idleTimeoutId);
+        idleTimeoutId = null;
+      }
+      clearTimeout(totalTimeoutId);
       res.off('close', onClientClose);
     };
 
@@ -3597,7 +4084,7 @@ async function createApp() {
         if (timedOut) {
           res.status(504).json({
             error: {
-              message: '本地代理请求 Google Gemini 上游超时（120秒），请稍后重试。',
+              message: '本地代理请求 Google Gemini 上游超时（最长 300 秒），请稍后重试。',
             },
           });
         } else {
@@ -3611,6 +4098,7 @@ async function createApp() {
       return;
     }
 
+    resetIdleTimeout();
     res.status(upstream.status);
     const upContentType = upstream.headers.get('content-type');
     if (upContentType) {
@@ -3626,6 +4114,9 @@ async function createApp() {
     }
 
     const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+    nodeStream.on('data', () => {
+      resetIdleTimeout();
+    });
     res.on('finish', cleanup);
     res.on('close', () => {
       cleanup();
@@ -3644,6 +4135,9 @@ async function createApp() {
     });
     nodeStream.pipe(res);
   });
+
+  // Same-origin Study Chat Room (REST + SSE, zero external/proxy dependency)
+  registerChatRoomRoutes(app);
 
   const distDir = path.resolve(__dirname, 'dist');
   const distIndex = path.join(distDir, 'index.html');
@@ -3668,6 +4162,10 @@ async function createApp() {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
   });
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.warn('[server] Unhandled promise rejection:', reason);
+});
 
 createApp().catch((err) => {
   console.error('Failed to start server:', err);

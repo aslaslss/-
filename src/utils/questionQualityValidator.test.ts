@@ -114,3 +114,46 @@ test('auditQuestionList summarizes healthy vs error vs warningOnly counts accura
   assert.deepEqual(summary.errorIds, ['err']);
   assert.deepEqual(summary.warningIds, ['warnOnly']);
 });
+
+test('validateQuestionQuality validates B1 matching shared options and subQuestions properly', () => {
+  const validMatching = validateQuestionQuality({
+    id: 'm-ok',
+    type: 'matching',
+    stem: '共用备选答案：选择对应药物',
+    options: [
+      { key: 'A', text: '阿托品' },
+      { key: 'B', text: '新斯的明' },
+      { key: 'C', text: '肾上腺素' },
+      { key: 'D', text: '普萘洛尔' },
+      { key: 'E', text: '酚妥拉明' },
+    ],
+    subQuestions: [
+      { id: 'sub-1', stem: '重症肌无力首选', answer: 'B' },
+      { id: 'sub-2', stem: '有机磷中毒解救药', answer: 'A' },
+    ],
+    correctAnswers: ['B', 'A'],
+    answerSummary: '1.B 2.A',
+    explanation: '新斯的明用于重症肌无力，阿托品对抗M样症状。',
+  });
+  assert.equal(validMatching.hasError, false);
+  assert.equal(validMatching.isHealthy, true);
+
+  const brokenMatching = validateQuestionQuality({
+    id: 'm-bad',
+    type: 'matching',
+    stem: '共用备选答案：选择对应药物',
+    options: [
+      { key: 'A', text: '阿托品' },
+      { key: 'B', text: '新斯的明' },
+    ],
+    subQuestions: [{ id: 'sub-1', stem: '仅一道小题', answer: 'E' }],
+    correctAnswers: ['E'],
+    answerSummary: '1.E',
+    explanation: '解析',
+  });
+  assert.equal(brokenMatching.hasError, true);
+  assert.ok(
+    brokenMatching.issues.some((i) => i.code === 'matching_invalid_subquestions')
+  );
+});
+

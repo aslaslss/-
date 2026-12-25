@@ -30,6 +30,7 @@ import {
   appendDraftsToBank,
   buildBankFromDrafts,
   deduplicateDraftsByStem,
+  formatMatchingAnswerSummary,
 } from '../utils/importUtils';
 import {
   downloadExcelTemplate,
@@ -40,6 +41,7 @@ import {
   validateAndNormalizeImportedRows,
   type ExcelDraftRow,
 } from '../utils/excelImportUtils';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 interface ExcelImportModalProps {
   open: boolean;
@@ -62,6 +64,7 @@ export function ExcelImportModal({
   onSaveNewBank,
   onAppendToBank,
 }: ExcelImportModalProps) {
+  useBodyScrollLock(open);
   const [inputTab, setInputTab] = useState<InputTab>('file');
   const [showSpec, setShowSpec] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -119,6 +122,7 @@ export function ExcelImportModal({
     const typeCounts: Record<QuestionType, number> = {
       single: 0,
       multiple: 0,
+      matching: 0,
       fill_blank: 0,
       term: 0,
       short: 0,
@@ -301,7 +305,7 @@ export function ExcelImportModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-5 bg-black/55 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[65] flex items-center justify-center p-2.5 sm:p-5 bg-black/55 backdrop-blur-[2px] touch-none"
       role="dialog"
       aria-modal="true"
       aria-label="Excel / CSV 离线批量导题"
@@ -312,7 +316,7 @@ export function ExcelImportModal({
         className="w-full max-w-4xl max-h-[92dvh] bg-surface border border-line rounded-2xl shadow-2xl flex flex-col overflow-hidden text-ink"
       >
         {/* Header */}
-        <header className="px-4 sm:px-6 py-3.5 border-b border-line bg-surface shrink-0 space-y-2.5">
+        <header className="px-4 sm:px-6 py-3.5 border-b border-line bg-surface shrink-0 touch-none space-y-2.5">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-9 h-9 rounded-xl bg-brand-soft border border-brand-border flex items-center justify-center shrink-0">
@@ -369,7 +373,7 @@ export function ExcelImportModal({
             </div>
 
             <span className="text-[11px] text-ink-3">
-              模板内含 6 种标准题型示例与填写说明
+              模板内含 7 种标准题型示例与填写说明
             </span>
           </div>
 
@@ -381,18 +385,18 @@ export function ExcelImportModal({
               </p>
               <p>
                 <strong className="text-ink">支持题型（兼容简写）：</strong>
-                单选题（单选/选择）、多选题（多选）、填空题（填空）、名词解释（名解）、简答题（简答）、综合计算（计算/综合）。
+                单选题（单选/选择）、多选题（多选）、配伍题（配伍/B1）、填空题（填空）、名词解释（名解）、简答题（简答）、综合计算（计算/综合）。
               </p>
               <p>
                 <strong className="text-ink">答案规范：</strong>
-                单选填单个字母（如 B）；多选会自动去隔符排序（如 b,a,c → ABC）；填空多空用 ； 分隔、同义词用 / 分隔；主观题保留全文。
+                单选填单个字母（如 B）；多选会自动去隔符排序（如 b,a,c → ABC）；配伍题题干中用换行或 || 分隔各小题干、答案按顺序填字母（如 B,B,D，允许重复）；填空多空用 ； 分隔、同义词用 / 分隔；主观题保留全文。
               </p>
             </div>
           )}
         </header>
 
         {/* Scrollable Body */}
-        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-4 sm:px-6 py-4 space-y-4">
           {savedSummary ? (
             <div className="p-6 rounded-xl bg-ok-bg border border-ok-border text-center space-y-3">
               <div className="w-11 h-11 rounded-full bg-ok-solid text-white mx-auto flex items-center justify-center">
@@ -621,7 +625,8 @@ export function ExcelImportModal({
 
                       <span className="text-ink-3 tabular-nums">
                         单选 {stats.typeCounts.single} · 多选{' '}
-                        {stats.typeCounts.multiple} · 填空{' '}
+                        {stats.typeCounts.multiple} · 配伍{' '}
+                        {stats.typeCounts.matching} · 填空{' '}
                         {stats.typeCounts.fill_blank} · 名解{' '}
                         {stats.typeCounts.term} · 简答 {stats.typeCounts.short}{' '}
                         · 计算 {stats.typeCounts.case}
@@ -630,13 +635,14 @@ export function ExcelImportModal({
                   </div>
 
                   {/* Row Cards */}
-                  <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
+                  <div className="space-y-2.5 max-h-[340px] min-h-0 overflow-y-auto overscroll-y-contain pr-1">
                     {rows.map((row) => {
                       if (filterMode === 'errors' && !row.hasError) return null;
                       const isExpanded = expandedRowId === row.id;
                       const { draft } = row;
                       const isObj =
                         draft.type === 'single' || draft.type === 'multiple';
+                      const isMatching = draft.type === 'matching';
 
                       return (
                         <article
@@ -736,25 +742,48 @@ export function ExcelImportModal({
                                         const nextObj =
                                           nextType === 'single' ||
                                           nextType === 'multiple';
+                                        const nextMatch = nextType === 'matching';
+                                        const nextOptions =
+                                          (nextObj || nextMatch) &&
+                                          prev.options.length === 0
+                                            ? [
+                                                { key: 'A', text: '' },
+                                                { key: 'B', text: '' },
+                                                { key: 'C', text: '' },
+                                                { key: 'D', text: '' },
+                                                ...(nextMatch
+                                                  ? [{ key: 'E', text: '' }]
+                                                  : []),
+                                              ]
+                                            : nextObj || nextMatch
+                                            ? prev.options
+                                            : [];
+                                        const nextSubs = nextMatch
+                                          ? prev.subQuestions &&
+                                            prev.subQuestions.length >= 2
+                                            ? prev.subQuestions
+                                            : [
+                                                { id: 'sub-1', stem: '', answer: 'A' },
+                                                { id: 'sub-2', stem: '', answer: 'B' },
+                                              ]
+                                          : undefined;
                                         return {
                                           ...prev,
                                           type: nextType,
-                                          options:
-                                            nextObj && prev.options.length === 0
-                                              ? [
-                                                  { key: 'A', text: '' },
-                                                  { key: 'B', text: '' },
-                                                  { key: 'C', text: '' },
-                                                  { key: 'D', text: '' },
-                                                ]
-                                              : nextObj
-                                              ? prev.options
-                                              : [],
-                                          correctAnswers: nextObj
+                                          options: nextOptions,
+                                          subQuestions: nextSubs,
+                                          correctAnswers: nextMatch
+                                            ? (nextSubs ?? []).map((s) => s.answer)
+                                            : nextObj
                                             ? nextType === 'single'
                                               ? prev.correctAnswers.slice(0, 1)
                                               : prev.correctAnswers
                                             : [],
+                                          answerSummary: nextMatch
+                                            ? formatMatchingAnswerSummary(
+                                                nextSubs ?? []
+                                              )
+                                            : prev.answerSummary,
                                         };
                                       });
                                     }}
@@ -762,6 +791,7 @@ export function ExcelImportModal({
                                   >
                                     <option value="single">单选题</option>
                                     <option value="multiple">多选题</option>
+                                    <option value="matching">配伍题</option>
                                     <option value="fill_blank">填空题</option>
                                     <option value="term">名词解释</option>
                                     <option value="short">简答题</option>
@@ -913,6 +943,191 @@ export function ExcelImportModal({
                                       </div>
                                     );
                                   })}
+                                </div>
+                              ) : isMatching ? (
+                                <div className="space-y-2.5">
+                                  <div className="space-y-1.5">
+                                    <div className="flex items-center justify-between">
+                                      <span className="font-medium text-ink-2">
+                                        共用备选答案（A–E）
+                                      </span>
+                                      {draft.options.length < 6 && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            updateRowDraft(row.id, (prev) => {
+                                              const keys = ['A', 'B', 'C', 'D', 'E', 'F'];
+                                              const nextKey =
+                                                keys.find(
+                                                  (k) =>
+                                                    !prev.options.some(
+                                                      (o) => o.key === k
+                                                    )
+                                                ) ?? 'F';
+                                              return {
+                                                ...prev,
+                                                options: [
+                                                  ...prev.options,
+                                                  { key: nextKey, text: '' },
+                                                ],
+                                              };
+                                            })
+                                          }
+                                          className="inline-flex items-center gap-1 text-brand-text hover:underline cursor-pointer"
+                                        >
+                                          <Plus className="w-3 h-3" aria-hidden="true" />
+                                          添加备选项
+                                        </button>
+                                      )}
+                                    </div>
+                                    {draft.options.map((opt, optIdx) => (
+                                      <div
+                                        key={`${opt.key}-${optIdx}`}
+                                        className="flex items-center gap-2"
+                                      >
+                                        <span className="w-7 h-7 rounded-lg border border-line bg-elevated text-ink-2 text-xs font-mono font-semibold flex items-center justify-center shrink-0">
+                                          {opt.key}
+                                        </span>
+                                        <input
+                                          type="text"
+                                          value={opt.text}
+                                          onChange={(e) =>
+                                            updateRowDraft(row.id, (prev) => ({
+                                              ...prev,
+                                              options: prev.options.map((o, j) =>
+                                                j === optIdx
+                                                  ? { ...o, text: e.target.value }
+                                                  : o
+                                              ),
+                                            }))
+                                          }
+                                          className="flex-1 min-w-0 h-8 px-2.5 text-xs text-ink bg-elevated border border-line rounded-lg focus:outline-none focus:border-brand"
+                                        />
+                                      </div>
+                                    ))}
+                                  </div>
+                                  <div className="space-y-1.5">
+                                    <div className="flex items-center justify-between">
+                                      <span className="font-medium text-ink-2">
+                                        配伍小题列表（允许重复选用同一字母）
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateRowDraft(row.id, (prev) => {
+                                            const curr = prev.subQuestions ?? [];
+                                            const nextSubs = [
+                                              ...curr,
+                                              {
+                                                id: `sub-${curr.length + 1}`,
+                                                stem: '',
+                                                answer: prev.options[0]?.key ?? 'A',
+                                              },
+                                            ];
+                                            return {
+                                              ...prev,
+                                              subQuestions: nextSubs,
+                                              correctAnswers: nextSubs.map((s) => s.answer),
+                                              answerSummary:
+                                                formatMatchingAnswerSummary(nextSubs),
+                                            };
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1 text-brand-text hover:underline cursor-pointer"
+                                      >
+                                        <Plus className="w-3 h-3" aria-hidden="true" />
+                                        添加小题
+                                      </button>
+                                    </div>
+                                    {(draft.subQuestions ?? []).map((sq, sqIdx) => (
+                                      <div
+                                        key={sq.id || sqIdx}
+                                        className="flex items-center gap-2"
+                                      >
+                                        <span className="text-[11px] font-mono font-semibold text-brand-text shrink-0">
+                                          ({sqIdx + 1})
+                                        </span>
+                                        <input
+                                          type="text"
+                                          value={sq.stem}
+                                          placeholder="输入配伍小题干"
+                                          onChange={(e) =>
+                                            updateRowDraft(row.id, (prev) => {
+                                              const nextSubs = (
+                                                prev.subQuestions ?? []
+                                              ).map((s, j) =>
+                                                j === sqIdx
+                                                  ? { ...s, stem: e.target.value }
+                                                  : s
+                                              );
+                                              return {
+                                                ...prev,
+                                                subQuestions: nextSubs,
+                                              };
+                                            })
+                                          }
+                                          className="flex-1 min-w-0 h-8 px-2.5 text-xs text-ink bg-elevated border border-line rounded-lg focus:outline-none focus:border-brand"
+                                        />
+                                        <select
+                                          value={sq.answer}
+                                          onChange={(e) =>
+                                            updateRowDraft(row.id, (prev) => {
+                                              const nextSubs = (
+                                                prev.subQuestions ?? []
+                                              ).map((s, j) =>
+                                                j === sqIdx
+                                                  ? { ...s, answer: e.target.value }
+                                                  : s
+                                              );
+                                              return {
+                                                ...prev,
+                                                subQuestions: nextSubs,
+                                                correctAnswers: nextSubs.map(
+                                                  (s) => s.answer
+                                                ),
+                                                answerSummary:
+                                                  formatMatchingAnswerSummary(nextSubs),
+                                              };
+                                            })
+                                          }
+                                          className="w-16 h-8 px-1.5 text-xs font-mono font-semibold text-ink bg-elevated border border-line rounded-lg cursor-pointer"
+                                        >
+                                          {draft.options.map((o) => (
+                                            <option key={o.key} value={o.key}>
+                                              {o.key}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        {(draft.subQuestions?.length ?? 0) > 2 && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              updateRowDraft(row.id, (prev) => {
+                                                const nextSubs = (
+                                                  prev.subQuestions ?? []
+                                                ).filter((_, j) => j !== sqIdx);
+                                                return {
+                                                  ...prev,
+                                                  subQuestions: nextSubs,
+                                                  correctAnswers: nextSubs.map(
+                                                    (s) => s.answer
+                                                  ),
+                                                  answerSummary:
+                                                    formatMatchingAnswerSummary(
+                                                      nextSubs
+                                                    ),
+                                                };
+                                              })
+                                            }
+                                            aria-label={`删除第 ${sqIdx + 1} 小题`}
+                                            className="w-7 h-7 flex items-center justify-center text-ink-3 hover:text-err-text cursor-pointer"
+                                          >
+                                            <X className="w-3.5 h-3.5" aria-hidden="true" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
                                 </div>
                               ) : (
                                 <label className="block space-y-1">

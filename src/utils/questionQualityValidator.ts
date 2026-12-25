@@ -1,4 +1,9 @@
-import type { Question, QuestionOption, QuestionType } from '../types/quiz';
+import type {
+  MatchingSubQuestion,
+  Question,
+  QuestionOption,
+  QuestionType,
+} from '../types/quiz';
 
 export type QuestionIssueSeverity = 'error' | 'warning';
 
@@ -10,6 +15,7 @@ export type QuestionIssueCode =
   | 'missing_answer'
   | 'answer_out_of_bounds'
   | 'multiple_single_answer'
+  | 'matching_invalid_subquestions'
   | 'fill_blank_mismatch'
   | 'short_or_garbled_stem'
   | 'missing_explanation';
@@ -45,6 +51,7 @@ export type QuestionLike = {
   type: QuestionType;
   stem: string;
   options?: QuestionOption[];
+  subQuestions?: MatchingSubQuestion[];
   correctAnswers?: string[];
   answers?: string[][];
   answerSummary?: string;
@@ -209,6 +216,108 @@ export function validateQuestionQuality(q: QuestionLike): QuestionQualityReport 
           severity: 'warning',
           label: '多选仅1项答案',
           message: '多选题目前仅标注了 1 个正确选项，建议核对是否漏选',
+        });
+      }
+    }
+  } else if (q.type === 'matching') {
+    const hasBlank = options.some((opt) => !(opt.text ?? '').trim());
+    if (hasBlank) {
+      issues.push({
+        code: 'blank_option',
+        severity: 'error',
+        label: '存在空白共用选项',
+        message: '配伍题共用备选答案存在空白项，请补全或删除',
+      });
+    }
+    const hasPlaceholderOpt = options.some((opt) =>
+      isPlaceholderText(opt.text ?? '')
+    );
+    if (hasPlaceholderOpt) {
+      issues.push({
+        code: 'placeholder_option',
+        severity: 'error',
+        label: '占位符选项',
+        message: '配伍题共用备选答案包含占位文本，需替换为真实选项',
+      });
+    }
+    const nonEmptyOptions = options.filter(
+      (opt) => (opt.text ?? '').trim().length > 0
+    );
+    if (nonEmptyOptions.length < 2) {
+      issues.push({
+        code: 'insufficient_options',
+        severity: 'error',
+        label: '共用选项不足2项',
+        message: `配伍题共用备选答案仅 ${nonEmptyOptions.length} 项，至少需要 2 个有效选项`,
+      });
+    }
+    const seenTexts = new Set<string>();
+    let hasDuplicateOption = false;
+    for (const opt of nonEmptyOptions) {
+      const normalized = opt.text.replace(/\s+/g, ' ').trim().toLowerCase();
+      if (seenTexts.has(normalized)) {
+        hasDuplicateOption = true;
+        break;
+      }
+      seenTexts.add(normalized);
+    }
+    if (hasDuplicateOption) {
+      issues.push({
+        code: 'duplicate_option',
+        severity: 'error',
+        label: '共用选项重复',
+        message: '配伍题共用备选答案中存在重复选项',
+      });
+    }
+
+    const validKeys = new Set(
+      options
+        .map((o) => String(o.key ?? '').trim().toUpperCase())
+        .filter(Boolean)
+    );
+    const subs = Array.isArray(q.subQuestions) ? q.subQuestions : [];
+    if (subs.length < 2) {
+      issues.push({
+        code: 'matching_invalid_subquestions',
+        severity: 'error',
+        label: '配伍小题不足2题',
+        message: `B1 配伍题目前仅 ${subs.length} 道小题，至少需要 2 道连续小题`,
+      });
+    } else {
+      const hasBlankSubStem = subs.some((sq) => !(sq.stem ?? '').trim());
+      if (hasBlankSubStem) {
+        issues.push({
+          code: 'matching_invalid_subquestions',
+          severity: 'error',
+          label: '配伍小题题干空白',
+          message: '存在空白的配伍小题题干，请补充完整',
+        });
+      }
+      const missingSubAnswers = subs
+        .map((sq, idx) => (!(sq.answer ?? '').trim() ? idx + 1 : 0))
+        .filter(Boolean);
+      if (missingSubAnswers.length > 0) {
+        issues.push({
+          code: 'missing_answer',
+          severity: 'error',
+          label: '配伍小题缺答案',
+          message: `第 ${missingSubAnswers.join('、')} 小题缺少标准答案字母`,
+        });
+      }
+      const outOfBoundsSubs = subs
+        .map((sq, idx) => {
+          const ans = (sq.answer ?? '').trim().toUpperCase();
+          return ans && !validKeys.has(ans) ? `${idx + 1}(${ans})` : '';
+        })
+        .filter(Boolean);
+      if (outOfBoundsSubs.length > 0) {
+        issues.push({
+          code: 'answer_out_of_bounds',
+          severity: 'error',
+          label: '配伍答案越界',
+          message: `小题答案「${outOfBoundsSubs.join('、')}」超出共用选项范围（现有 ${
+            Array.from(validKeys).join('/') || '无选项'
+          }）`,
         });
       }
     }

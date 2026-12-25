@@ -4,6 +4,7 @@ export const PRACTICE_TYPE_ORDER: readonly PracticeTypeKey[] = [
   'all',
   'single',
   'multiple',
+  'matching',
   'fill_blank',
   'term',
   'short',
@@ -164,13 +165,16 @@ export function classifyPracticeTouchEnd(params: {
 }
 
 export function resolveTypeSwitchTransition(
-  prevType: PracticeTypeKey,
-  nextType: PracticeTypeKey
+  prevType: string,
+  nextType: string
 ): PracticeTransitionKind {
   if (prevType === nextType) return 'jump';
-  const prevIdx = PRACTICE_TYPE_ORDER.indexOf(prevType);
-  const nextIdx = PRACTICE_TYPE_ORDER.indexOf(nextType);
+  const prevKey = (prevType.split('+')[0] || 'all') as PracticeTypeKey;
+  const nextKey = (nextType.split('+')[0] || 'all') as PracticeTypeKey;
+  const prevIdx = PRACTICE_TYPE_ORDER.indexOf(prevKey);
+  const nextIdx = PRACTICE_TYPE_ORDER.indexOf(nextKey);
   if (prevIdx < 0 || nextIdx < 0) return 'jump';
+  if (nextIdx === prevIdx) return 'jump';
   return nextIdx > prevIdx ? 'type-next' : 'type-prev';
 }
 
@@ -192,7 +196,7 @@ export function getPracticeCardMotionSpec(
 export function buildPracticeCardTransitionKey(params: {
   questionId: string | null;
   chapterFilter: string;
-  typeFilter: PracticeTypeKey;
+  typeFilter: string;
   drillWrongOnly: boolean;
   customSessionId: string | null;
   shuffleMode: boolean;

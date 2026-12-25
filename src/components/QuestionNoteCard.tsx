@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Edit3, Plus, StickyNote, Trash2, X } from 'lucide-react';
+import { Check, Edit3, Plus, Share2, StickyNote, Trash2, X } from 'lucide-react';
 import {
   clearQuestionNote,
   formatNoteUpdatedAt,
@@ -10,8 +10,12 @@ import {
 interface QuestionNoteCardProps {
   bankId: string;
   questionId: string;
-  variant?: 'practice' | 'compact' | 'flashcardBack';
+  variant?: 'practice' | 'compact' | 'flashcardBack' | 'kaoshibao';
   defaultEditing?: boolean;
+  /** Incrementing this nonce externally opens the inline note editor */
+  externalEditNonce?: number;
+  /** Optional callback to share this mnemonic note as a drift card to the study room */
+  onShareNoteToChat?: (noteContent: string) => void;
 }
 
 export function QuestionNoteCard({
@@ -19,9 +23,12 @@ export function QuestionNoteCard({
   questionId,
   variant = 'practice',
   defaultEditing = false,
+  externalEditNonce = 0,
+  onShareNoteToChat,
 }: QuestionNoteCardProps) {
   const note = useQuestionNote(bankId, questionId);
   const [editing, setEditing] = useState(defaultEditing);
+  const lastExternalEditNonceRef = useRef(externalEditNonce);
   const [draft, setDraft] = useState(note?.content ?? '');
   const [confirmClear, setConfirmClear] = useState(false);
   const [savedFeedback, setSavedFeedback] = useState(false);
@@ -39,6 +46,15 @@ export function QuestionNoteCard({
     }
     setDraft(note?.content ?? '');
   }, [bankId, questionId, note?.content, defaultEditing]);
+
+  useEffect(() => {
+    if (externalEditNonce > 0 && externalEditNonce !== lastExternalEditNonceRef.current) {
+      lastExternalEditNonceRef.current = externalEditNonce;
+      setDraft(note?.content ?? '');
+      setConfirmClear(false);
+      setEditing(true);
+    }
+  }, [externalEditNonce, note?.content]);
 
   useEffect(() => {
     if (editing) {
@@ -162,6 +178,21 @@ export function QuestionNoteCard({
 
   // Collapsed 1-line prompt when empty and not editing
   if (!note && !editing) {
+    if (variant === 'kaoshibao') {
+      return (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="rounded-xl bg-subtle/60 px-4 py-4 text-center space-y-1.5"
+        >
+          <p className="text-xs text-ink-3">
+            还没有为这道题记防坑笔记，可点击右上角「写笔记」或钉选 AI 口诀
+          </p>
+          {savedFeedback && (
+            <p className="text-[11px] font-medium text-ok-text">已更新</p>
+          )}
+        </div>
+      );
+    }
     return (
       <button
         type="button"
@@ -219,6 +250,17 @@ export function QuestionNoteCard({
 
         {!editing && note && (
           <div className="flex items-center gap-1.5 shrink-0">
+            {onShareNoteToChat && note.content.trim() && (
+              <button
+                type="button"
+                onClick={() => onShareNoteToChat(note.content)}
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-brand-text bg-brand-soft/60 hover:bg-brand-soft border border-brand-border/60 rounded-md transition-colors cursor-pointer"
+                title="把这条防坑口诀分享到自习室"
+              >
+                <Share2 className="w-3 h-3" aria-hidden="true" />
+                分享口诀
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

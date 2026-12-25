@@ -22,6 +22,7 @@ import {
   Heart,
   RefreshCw,
   RotateCcw,
+  Share2,
   Shuffle,
   SlidersHorizontal,
   Sparkles,
@@ -33,13 +34,17 @@ import {
 } from 'lucide-react';
 import type {
   ActivePracticeContext,
+  ActiveTab,
   AiProviderConfig,
+  AiTargetedModalSeed,
   ChapterId,
   ChapterInfo,
   CustomPracticeSession,
+  PracticeLayoutMode,
   Question,
   QuestionBank,
   QuestionProgress,
+  QuestionType,
   UiTheme,
   UserStudyState,
 } from '../types/quiz';
@@ -50,23 +55,45 @@ import type {
   IntimacyLevelInfo,
 } from '../types/companion';
 import {
+  DEFAULT_WRONG_SORT_BY,
   EMPTY_STUDY_STATE,
+  compareWrongEntries,
   computeOverallStats,
+  filterAndSortWrongQuestions,
   filterQuestions,
+  formatStemForDisplay,
   getInitialQuestionViewState,
   getQuestionTypeLabel,
+  getWrongQuestionTag,
   gradeFillBlankQuestion,
+  gradeMatchingQuestion,
   gradeQuestion,
   isFillBlankQuestion,
+  isMatchingQuestion,
   isSubjectiveQuestion,
   normalizeFillBlankAnswers,
+  normalizeMatchingSubQuestions,
   resolveSwipeDirection,
   shuffleQuestions,
+  type WrongBookSortKey,
+  type WrongTimeRange,
 } from '../utils/quizLogic';
 import {
+  buildWrongSessionFilterSignature,
+  clearBankWrongSession,
+  formatTypeSelectionKey,
+  generateShuffleSeed,
   loadBankPracticePosition,
+  loadBankWrongSession,
   resolveSmartPracticeIndex,
+  resolveWrongSessionIndex,
+  restoreWrongOrderIds,
   saveBankPracticePosition,
+  saveBankWrongSession,
+  saveLastWrongQuestionId,
+  toggleSelectedQuestionType,
+  type BankWrongSessionAnswer,
+  type PracticeStudyMode,
   type PracticeTypeKey,
 } from '../utils/sessionPersistence';
 import {
@@ -83,9 +110,22 @@ import {
   shouldSuppressSwipeClick,
   type PracticeTransitionKind,
 } from '../utils/practiceTransition';
+import {
+  AUTO_NEXT_DELAY_PRESETS,
+  DEFAULT_AUTO_NEXT_DELAY_MS,
+  DEFAULT_WRONG_CLEAR_THRESHOLD,
+  clampAutoNextDelayMs,
+  getAutoNextPresetIndex,
+} from '../utils/storage';
+import {
+  loadAllQuestionNotes,
+  makeQuestionNoteKey,
+  useQuestionNotesMap,
+} from '../utils/questionNotesStore';
 import { StudyCompanionCard } from './StudyCompanionCard';
 import { QuestionRepairModal } from './QuestionRepairModal';
 import { QuestionNoteCard } from './QuestionNoteCard';
+import { KaoshibaoPracticeShell } from './KaoshibaoPracticeShell';
 import type { RepairedQuestionSuggestion } from '../utils/questionRepair';
 import {
   loadSoundSettings,
@@ -156,11 +196,32 @@ interface PracticeViewProps {
   allQuestions: Question[];
   studyState: UserStudyState;
   theme: UiTheme;
+  layoutMode?: PracticeLayoutMode;
   focusMode?: boolean;
+  stemFontSize?: number;
+  optionFontSize?: number;
+  kaoshibaoShowMascot?: boolean;
+  siteOnlineCount?: number;
+  hasStudyChatUnread?: boolean;
+  hasUnreadAnnouncements?: boolean;
+  onChangeLayoutMode?: (mode: PracticeLayoutMode) => void;
+  onChangeTheme?: (theme: UiTheme) => void;
+  onChangeStemFontSize?: (size: number) => void;
+  onChangeOptionFontSize?: (size: number) => void;
+  onToggleKaoshibaoShowMascot?: () => void;
+  onOpenBankManager?: () => void;
+  onOpenStudyChat?: () => void;
+  onOpenAnnouncementHub?: () => void;
+  onStartExam?: () => void;
+  onSelectTab?: (tab: ActiveTab) => void;
   onToggleFocusMode?: () => void;
   onRemainingCountChange?: (remaining: number) => void;
   shuffleMode: boolean;
   autoNextOnCorrect: boolean;
+  autoNextDelayMs?: number;
+  onChangeAutoNextDelayMs?: (delayMs: number) => void;
+  wrongClearThreshold?: number;
+  onChangeWrongClearThreshold?: (threshold: number) => void;
   showComboAnimation?: boolean;
   showAffinityToast?: boolean;
   onToggleShuffle: () => void;
@@ -170,11 +231,27 @@ interface PracticeViewProps {
   resetVersion: number;
   onResetAnswerMarks: () => void;
   initialChapter?: ChapterId | 'all';
+  onConsumeInitialChapter?: () => void;
   initialQuestionId?: string | null;
   initialQuestionForceFresh?: boolean;
   onConsumeInitialQuestion?: () => void;
   drillWrongOnly?: boolean;
+  onEnterWrongDrill?: () => void;
   onExitWrongDrill?: () => void;
+  onOpenLegacyWrongList?: () => void;
+  onClearAllWrong?: () => void;
+  onToggleArchiveWrong?: (questionId: string, archived: boolean) => void;
+  onLaunchWrongTagExam?: (tagLabel: string, questionIds: string[]) => void;
+  wrongSortBy?: WrongBookSortKey;
+  onChangeWrongSortBy?: (sort: WrongBookSortKey) => void;
+  wrongTimeFilter?: WrongTimeRange;
+  onChangeWrongTimeFilter?: (range: WrongTimeRange) => void;
+  wrongOnlyWithNotes?: boolean;
+  onToggleWrongOnlyWithNotes?: () => void;
+  wrongArchiveTab?: 'active' | 'archived';
+  onChangeWrongArchiveTab?: (tab: 'active' | 'archived') => void;
+  onResetWrongFilterPrefs?: () => void;
+  onOpenAiTargetedQuiz?: (seed?: AiTargetedModalSeed) => void;
   customPracticeSession?: CustomPracticeSession | null;
   onExitCustomSession?: () => void;
   onRecordAttempt: (
@@ -187,6 +264,8 @@ interface PracticeViewProps {
   onRemoveWrong: (questionId: string) => void;
   onActiveQuestionChange?: (ctx: ActivePracticeContext | null) => void;
   onAskAiCurrent?: () => void;
+  onShareQuestionToChat?: (question: Question) => void;
+  onShareNoteToChat?: (question: Question, noteContent: string) => void;
   activeCharacter: CharacterCard;
   activeBond: CharacterBondState;
   intimacyLevelInfo: IntimacyLevelInfo;
@@ -222,12 +301,33 @@ export function PracticeView({
   chapters,
   allQuestions,
   studyState,
-  theme: _theme,
+  theme,
+  layoutMode = 'normal',
   focusMode = false,
+  stemFontSize = 17,
+  optionFontSize = 15,
+  kaoshibaoShowMascot = false,
+  siteOnlineCount = 0,
+  hasStudyChatUnread = false,
+  hasUnreadAnnouncements = false,
+  onChangeLayoutMode,
+  onChangeTheme,
+  onChangeStemFontSize,
+  onChangeOptionFontSize,
+  onToggleKaoshibaoShowMascot,
+  onOpenBankManager,
+  onOpenStudyChat,
+  onOpenAnnouncementHub,
+  onStartExam,
+  onSelectTab,
   onToggleFocusMode,
   onRemainingCountChange,
   shuffleMode,
   autoNextOnCorrect,
+  autoNextDelayMs = DEFAULT_AUTO_NEXT_DELAY_MS,
+  onChangeAutoNextDelayMs,
+  wrongClearThreshold = DEFAULT_WRONG_CLEAR_THRESHOLD,
+  onChangeWrongClearThreshold,
   showComboAnimation = true,
   showAffinityToast = true,
   onToggleShuffle,
@@ -237,11 +337,27 @@ export function PracticeView({
   resetVersion,
   onResetAnswerMarks,
   initialChapter = 'all',
+  onConsumeInitialChapter,
   initialQuestionId = null,
   initialQuestionForceFresh = false,
   onConsumeInitialQuestion,
   drillWrongOnly = false,
+  onEnterWrongDrill,
   onExitWrongDrill,
+  onOpenLegacyWrongList,
+  onClearAllWrong,
+  onToggleArchiveWrong,
+  onLaunchWrongTagExam,
+  wrongSortBy: wrongSortByProp,
+  onChangeWrongSortBy,
+  wrongTimeFilter: wrongTimeFilterProp,
+  onChangeWrongTimeFilter,
+  wrongOnlyWithNotes: wrongOnlyWithNotesProp,
+  onToggleWrongOnlyWithNotes,
+  wrongArchiveTab: wrongArchiveTabProp,
+  onChangeWrongArchiveTab,
+  onResetWrongFilterPrefs,
+  onOpenAiTargetedQuiz,
   customPracticeSession = null,
   onExitCustomSession,
   onRecordAttempt,
@@ -249,6 +365,8 @@ export function PracticeView({
   onRemoveWrong,
   onActiveQuestionChange,
   onAskAiCurrent,
+  onShareQuestionToChat,
+  onShareNoteToChat,
   activeCharacter,
   activeBond,
   intimacyLevelInfo,
@@ -274,27 +392,119 @@ export function PracticeView({
 }: PracticeViewProps) {
   const [repairModalOpen, setRepairModalOpen] = useState(false);
   const initialHydration = useMemo(() => {
+    const saved = loadBankPracticePosition(bankId);
+    const resolvedSeed = saved?.shuffleSeed ?? generateShuffleSeed();
+    const shouldPersistInitialSeed = shuffleMode && !saved?.shuffleSeed;
+    const resolvedStudyMode: PracticeStudyMode = saved?.lastStudyMode ?? 'quiz';
+
     if (drillWrongOnly) {
+      const initialArchiveTab =
+        layoutMode === 'kaoshibao' ? (wrongArchiveTabProp ?? 'active') : 'active';
+      const initialTimeRange =
+        layoutMode === 'kaoshibao' ? (wrongTimeFilterProp ?? 'all') : 'all';
+      const initialOnlyWithNotes =
+        layoutMode === 'kaoshibao' ? Boolean(wrongOnlyWithNotesProp) : false;
+      const initialSortBy = wrongSortByProp ?? DEFAULT_WRONG_SORT_BY;
+      const initialNotesMap = loadAllQuestionNotes();
+      const initialNotesIds = new Set<string>();
+      if (bankId) {
+        for (const q of allQuestions) {
+          const note = initialNotesMap[makeQuestionNoteKey(bankId, q.id)];
+          if (note && note.content.trim()) {
+            initialNotesIds.add(q.id);
+          }
+        }
+      }
+      const initialWrongQs = filterAndSortWrongQuestions(allQuestions, studyState, {
+        archiveTab: initialArchiveTab,
+        timeRange: initialTimeRange,
+        chapterId: 'all',
+        tag: 'all',
+        onlyWithNotes: initialOnlyWithNotes,
+        questionIdsWithNotes: initialNotesIds,
+        sortBy: initialSortBy,
+      });
+      const liveIds = initialWrongQs.map((q) => q.id);
+      const initFilterSig = buildWrongSessionFilterSignature({
+        archiveTab: initialArchiveTab,
+        timeRange: initialTimeRange,
+        chapterId: 'all',
+        tag: 'all',
+        onlyWithNotes: initialOnlyWithNotes,
+        sortBy: initialSortBy,
+        shuffleMode,
+        shuffleSeed: resolvedSeed,
+      });
+      const savedSession = loadBankWrongSession(bankId);
+      const canRestoreSession =
+        Boolean(savedSession) && savedSession!.filterSignature === initFilterSig;
+      const restoredFrozenIds = canRestoreSession
+        ? restoreWrongOrderIds(
+            savedSession!.frozenOrderIds,
+            liveIds,
+            savedSession!.retainedIds
+          )
+        : liveIds;
+      const restoredAnswers: Record<string, BankWrongSessionAnswer> = canRestoreSession
+        ? { ...savedSession!.answeredById }
+        : {};
+      const restoredRetained: string[] = canRestoreSession
+        ? [...savedSession!.retainedIds]
+        : [];
+      const orderedQuestionsForIdx = restoredFrozenIds
+        .map((id) => allQuestions.find((q) => q.id === id))
+        .filter((q): q is Question => Boolean(q));
+      const orderedIdsForIdx = (
+        shuffleMode
+          ? shuffleQuestions(orderedQuestionsForIdx, resolvedSeed)
+          : orderedQuestionsForIdx
+      ).map((q) => q.id);
+      const targetWrongId = canRestoreSession
+        ? savedSession!.lastWrongQuestionId ?? saved?.lastWrongQuestionId ?? null
+        : saved?.lastWrongQuestionId ?? null;
+      const resumeIdx = resolveWrongSessionIndex(orderedIdsForIdx, targetWrongId, 0);
       return {
         chapter: 'all' as ChapterId | 'all',
-        type: 'all' as PracticeTypeKey,
-        index: 0,
+        types: [] as QuestionType[],
+        index: resumeIdx,
+        shuffleSeed: resolvedSeed,
+        studyMode: resolvedStudyMode,
+        shouldPersistInitialSeed,
+        wrongHydration: {
+          filterSignature: initFilterSig,
+          frozenOrderIds: restoredFrozenIds,
+          answeredById: restoredAnswers,
+          retainedIds: restoredRetained,
+          lastWrongQuestionId: orderedIdsForIdx[resumeIdx] ?? null,
+        },
       };
     }
     if (initialQuestionId) {
-      const targetChapter = initialChapter;
-      const base = filterQuestions(allQuestions, studyState, {
+      let targetChapter: ChapterId | 'all' = initialChapter;
+      let base = filterQuestions(allQuestions, studyState, {
         chapterId: targetChapter,
-        type: 'all',
+        types: [],
       });
-      const idx = base.findIndex((q) => q.id === initialQuestionId);
+      let ordered = shuffleMode ? shuffleQuestions(base, resolvedSeed) : base;
+      let idx = ordered.findIndex((q) => q.id === initialQuestionId);
+      if (idx < 0 && targetChapter !== 'all') {
+        targetChapter = 'all';
+        base = filterQuestions(allQuestions, studyState, {
+          chapterId: 'all',
+          types: [],
+        });
+        ordered = shuffleMode ? shuffleQuestions(base, resolvedSeed) : base;
+        idx = ordered.findIndex((q) => q.id === initialQuestionId);
+      }
       return {
         chapter: targetChapter,
-        type: 'all' as PracticeTypeKey,
+        types: [] as QuestionType[],
         index: idx >= 0 ? idx : 0,
+        shuffleSeed: resolvedSeed,
+        studyMode: resolvedStudyMode,
+        shouldPersistInitialSeed,
       };
     }
-    const saved = loadBankPracticePosition(bankId);
     const validChapterIds = new Set(chapters.map((c) => c.id));
     const resolvedChapter: ChapterId | 'all' =
       initialChapter !== 'all'
@@ -304,23 +514,28 @@ export function PracticeView({
             validChapterIds.has(saved.lastChapterFilter))
         ? saved.lastChapterFilter
         : 'all';
-    const resolvedType: PracticeTypeKey =
-      initialChapter !== 'all' ? 'all' : saved?.lastTypeFilter ?? 'all';
+    const resolvedTypes: QuestionType[] =
+      initialChapter !== 'all' ? [] : saved?.lastTypeFilters ?? [];
     const base = filterQuestions(allQuestions, studyState, {
       chapterId: resolvedChapter,
-      type: resolvedType,
+      types: resolvedTypes,
     });
+    const ordered = shuffleMode ? shuffleQuestions(base, resolvedSeed) : base;
     const idx = resolveSmartPracticeIndex({
-      displayedQuestions: base,
+      displayedQuestions: ordered,
       studyState,
       savedPos: saved,
-      typeFilter: resolvedType,
+      typeFilter: formatTypeSelectionKey(resolvedTypes),
       isManualTypeSwitch: false,
     });
     return {
       chapter: resolvedChapter,
-      type: resolvedType,
+      types: resolvedTypes,
       index: idx,
+      shuffleSeed: resolvedSeed,
+      studyMode: resolvedStudyMode,
+      shouldPersistInitialSeed,
+      wrongHydration: null,
     };
     // Only compute once on mount for initial state
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -329,16 +544,20 @@ export function PracticeView({
   const [chapterFilter, setChapterFilter] = useState<ChapterId | 'all'>(
     initialHydration.chapter
   );
-  const [typeFilter, setTypeFilter] = useState<PracticeTypeKey>(
-    initialHydration.type
+  const [selectedTypes, setSelectedTypes] = useState<QuestionType[]>(
+    initialHydration.types
   );
-  const [studyMode, setStudyMode] = useState<'quiz' | 'recite' | 'flashcard'>(
-    'quiz'
+  const selectedTypesKey = useMemo(
+    () => formatTypeSelectionKey(selectedTypes),
+    [selectedTypes]
+  );
+  const [studyMode, setStudyMode] = useState<PracticeStudyMode>(
+    initialHydration.studyMode
   );
   const [currentIndex, setCurrentIndex] = useState(initialHydration.index);
   const [transitionKind, setTransitionKind] =
     useState<PracticeTransitionKind>('jump');
-  const [shuffleSeed, setShuffleSeed] = useState(() => Date.now() % 1000000);
+  const [shuffleSeed, setShuffleSeed] = useState(initialHydration.shuffleSeed);
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const [soundSettings, setSoundSettings] = useState<SoundSettings>(() =>
     loadSoundSettings()
@@ -349,6 +568,15 @@ export function PracticeView({
   }, []);
   const prevBankIdRef = useRef<string | null>(bankId);
   const prevInitialChapterRef = useRef<ChapterId | 'all'>(initialChapter);
+  const mountedConsumedChapterRef = useRef(false);
+  const prevDrillWrongOnlyRef = useRef(drillWrongOnly);
+  const preWrongDrillSnapshotRef = useRef<{
+    bankId: string | null;
+    chapterFilter: ChapterId | 'all';
+    selectedTypes: QuestionType[];
+    currentIndex: number;
+    questionId: string | null;
+  } | null>(null);
   const questionCardRef = useRef<HTMLElement | null>(null);
 
   const scrollCardIntoViewIfNeeded = (force = false) => {
@@ -397,11 +625,74 @@ export function PracticeView({
 
   const toolbarLayoutVersion =
     (drillWrongOnly ? 1 : 0) + (isCustomSession ? 2 : 0);
-  const typeIndicator = useSlidingIndicator(typeFilter, toolbarLayoutVersion);
   const modeIndicator = useSlidingIndicator(studyMode, toolbarLayoutVersion);
 
   // Track questions answered inside the current wrong-book drill session
-  const drillSessionAnsweredRef = useRef<Set<string>>(new Set());
+  const drillSessionAnsweredRef = useRef<Set<string>>(
+    new Set(
+      initialHydration.wrongHydration
+        ? Object.keys(initialHydration.wrongHydration.answeredById)
+        : []
+    )
+  );
+  const isDrillWrongOnlyRef = useRef(drillWrongOnly);
+  isDrillWrongOnlyRef.current = drillWrongOnly;
+  const wrongSessionRef = useRef<{
+    bankId: string | null;
+    filterSignature: string;
+    answeredById: Record<string, BankWrongSessionAnswer>;
+    retainedIds: string[];
+    frozenOrderIds: string[];
+    lastWrongQuestionId: string | null;
+  }>({
+    bankId,
+    filterSignature: initialHydration.wrongHydration?.filterSignature ?? '',
+    answeredById: initialHydration.wrongHydration
+      ? { ...initialHydration.wrongHydration.answeredById }
+      : {},
+    retainedIds: initialHydration.wrongHydration
+      ? [...initialHydration.wrongHydration.retainedIds]
+      : [],
+    frozenOrderIds: initialHydration.wrongHydration
+      ? [...initialHydration.wrongHydration.frozenOrderIds]
+      : [],
+    lastWrongQuestionId:
+      initialHydration.wrongHydration?.lastWrongQuestionId ?? null,
+  });
+  const persistWrongSessionNow = (overrides?: Partial<{
+    filterSignature: string;
+    answeredById: Record<string, BankWrongSessionAnswer>;
+    retainedIds: string[];
+    frozenOrderIds: string[];
+    lastWrongQuestionId: string | null;
+  }>) => {
+    if (!bankId || isCustomSession) return;
+    const prev = wrongSessionRef.current;
+    const next = {
+      bankId,
+      filterSignature: overrides?.filterSignature ?? prev.filterSignature,
+      answeredById: overrides?.answeredById ?? prev.answeredById,
+      retainedIds: overrides?.retainedIds ?? prev.retainedIds,
+      frozenOrderIds: overrides?.frozenOrderIds ?? prev.frozenOrderIds,
+      lastWrongQuestionId:
+        overrides && 'lastWrongQuestionId' in overrides
+          ? overrides.lastWrongQuestionId ?? null
+          : prev.lastWrongQuestionId,
+    };
+    wrongSessionRef.current = next;
+    if (!next.filterSignature) return;
+    saveBankWrongSession(bankId, {
+      lastWrongQuestionId: next.lastWrongQuestionId,
+      answeredById: next.answeredById,
+      retainedIds: next.retainedIds,
+      frozenOrderIds: next.frozenOrderIds,
+      filterSignature: next.filterSignature,
+      updatedAt: Date.now(),
+    });
+    if (next.lastWrongQuestionId) {
+      saveLastWrongQuestionId(bankId, next.lastWrongQuestionId);
+    }
+  };
 
   // Touch swipe tracking & anti-penetration lock for mobile navigation
   const touchStartRef = useRef<{
@@ -434,10 +725,12 @@ export function PracticeView({
   const pendingPracticePosRef = useRef<{
     bankId: string;
     payload: {
-      typeFilter: PracticeTypeKey;
+      typeFilters: QuestionType[];
       chapterFilter: ChapterId | 'all';
-      questionId: string;
+      questionId: string | null;
       alsoRecordQuestionType?: Question['type'];
+      shuffleSeed: number;
+      studyMode: PracticeStudyMode;
     };
   } | null>(null);
   const flushPendingPracticePosition = () => {
@@ -517,10 +810,30 @@ export function PracticeView({
     );
   };
 
-  // Cleanup timers and flush debounced practice position on unmount
+  // Immediately persist an auto-generated shuffle seed on mount so leaving and returning keeps the same shuffled order
+  useEffect(() => {
+    if (!initialHydration.shouldPersistInitialSeed || !bankId) return;
+    saveBankPracticePosition(bankId, {
+      chapterFilter: initialHydration.chapter,
+      typeFilters: initialHydration.types,
+      questionId: null,
+      shuffleSeed: initialHydration.shuffleSeed,
+      studyMode: initialHydration.studyMode,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Cleanup timers and flush debounced practice position & wrong-book session synchronously on unmount
   useEffect(() => {
     return () => {
       flushPendingPracticePosition();
+      if (isDrillWrongOnlyRef.current && wrongSessionRef.current.bankId && !isCustomSession) {
+        persistWrongSessionNow({
+          lastWrongQuestionId:
+            activeQuestionIdRef.current ??
+            wrongSessionRef.current.lastWrongQuestionId,
+        });
+      }
       if (autoNextTimerRef.current !== null) {
         window.clearTimeout(autoNextTimerRef.current);
       }
@@ -528,47 +841,139 @@ export function PracticeView({
         window.clearTimeout(swipeLockTimerRef.current);
       }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Snapshot the drill question IDs when entering wrong-question drill so answering a question
   // correctly does not abruptly shift indices mid-question
   const [drillIds, setDrillIds] = useState<string[] | null>(() =>
     drillWrongOnly
-      ? allQuestions
+      ? initialHydration.wrongHydration?.frozenOrderIds ??
+        allQuestions
           .filter((q) => studyState.progressById[q.id]?.inWrongBook)
           .map((q) => q.id)
       : null
   );
 
+  // Session-frozen wrong-book order: snapshotted on entry or explicit sort/filter changes so
+  // answering right/wrong mid-session never live-re-sorts or makes the current question jump.
+  const [frozenWrongOrderIds, setFrozenWrongOrderIds] = useState<string[] | null>(() => {
+    if (!drillWrongOnly) return null;
+    if (initialHydration.wrongHydration) {
+      return [...initialHydration.wrongHydration.frozenOrderIds];
+    }
+    if (layoutMode === 'kaoshibao') {
+      return filterAndSortWrongQuestions(allQuestions, studyState, {
+        archiveTab: wrongArchiveTabProp ?? 'active',
+        timeRange: wrongTimeFilterProp ?? 'all',
+        chapterId: 'all',
+        tag: 'all',
+        onlyWithNotes: Boolean(wrongOnlyWithNotesProp),
+        sortBy: wrongSortByProp ?? DEFAULT_WRONG_SORT_BY,
+      }).map((q) => q.id);
+    }
+    return allQuestions
+      .filter(
+        (q) =>
+          studyState.progressById[q.id]?.inWrongBook &&
+          !studyState.progressById[q.id]?.archived
+      )
+      .sort((a, b) =>
+        compareWrongEntries(
+          { question: a, progress: studyState.progressById[a.id] },
+          { question: b, progress: studyState.progressById[b.id] },
+          wrongSortByProp ?? DEFAULT_WRONG_SORT_BY
+        )
+      )
+      .map((q) => q.id);
+  });
+
+  const recomputeWrongOrderSnapshot = (overrides?: {
+    archiveTab?: 'active' | 'archived';
+    timeRange?: WrongTimeRange;
+    chapterId?: ChapterId | 'all';
+    tag?: string;
+    onlyWithNotes?: boolean;
+    sortBy?: WrongBookSortKey;
+  }): string[] => {
+    if (layoutMode === 'kaoshibao') {
+      const next = filterAndSortWrongQuestions(allQuestions, studyState, {
+        archiveTab: overrides?.archiveTab ?? wrongArchiveTab,
+        timeRange: overrides?.timeRange ?? wrongTimeRange,
+        chapterId: overrides?.chapterId ?? wrongChapterFilter,
+        tag: overrides?.tag ?? wrongTagFilter,
+        onlyWithNotes: overrides?.onlyWithNotes ?? wrongOnlyWithNotes,
+        questionIdsWithNotes: activeNotesQuestionIds,
+        sortBy: overrides?.sortBy ?? wrongSortBy,
+      }).map((q) => q.id);
+      setFrozenWrongOrderIds(next);
+      return next;
+    }
+    const baseIds = drillIds
+      ? new Set(drillIds)
+      : new Set(
+          allQuestions
+            .filter(
+              (q) =>
+                studyState.progressById[q.id]?.inWrongBook &&
+                !studyState.progressById[q.id]?.archived
+            )
+            .map((q) => q.id)
+        );
+    const next = allQuestions
+      .filter((q) => baseIds.has(q.id))
+      .sort((a, b) =>
+        compareWrongEntries(
+          { question: a, progress: studyState.progressById[a.id] },
+          { question: b, progress: studyState.progressById[b.id] },
+          overrides?.sortBy ?? wrongSortBy
+        )
+      )
+      .map((q) => q.id);
+    setFrozenWrongOrderIds(next);
+    return next;
+  };
+
   useEffect(() => {
+    if (!mountedConsumedChapterRef.current) {
+      mountedConsumedChapterRef.current = true;
+      prevInitialChapterRef.current = initialChapter;
+      if (initialChapter !== 'all') {
+        onConsumeInitialChapter?.();
+      }
+      return;
+    }
+    if (initialChapter === 'all') {
+      prevInitialChapterRef.current = 'all';
+      return;
+    }
     if (prevInitialChapterRef.current !== initialChapter) {
       prevInitialChapterRef.current = initialChapter;
       setTransitionKind('chapter');
       setChapterFilter(initialChapter);
-      if (initialChapter !== 'all') {
-        setTypeFilter('all');
-        const nextBase = filterQuestions(allQuestions, studyState, {
-          chapterId: initialChapter,
-          type: 'all',
-        });
-        const nextList = shuffleMode
-          ? shuffleQuestions(nextBase, shuffleSeed)
-          : nextBase;
-        setCurrentIndex(
-          resolveSmartPracticeIndex({
-            displayedQuestions: nextList,
-            studyState,
-            savedPos: loadBankPracticePosition(bankId),
-            typeFilter: 'all',
-            isManualTypeSwitch: false,
-          })
-        );
-      }
+      setSelectedTypes([]);
+      const nextBase = filterQuestions(allQuestions, studyState, {
+        chapterId: initialChapter,
+        types: [],
+      });
+      const nextList = shuffleMode
+        ? shuffleQuestions(nextBase, shuffleSeed)
+        : nextBase;
+      setCurrentIndex(
+        resolveSmartPracticeIndex({
+          displayedQuestions: nextList,
+          studyState,
+          savedPos: loadBankPracticePosition(bankId),
+          typeFilter: 'all',
+          isManualTypeSwitch: false,
+        })
+      );
+      onConsumeInitialChapter?.();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialChapter]);
 
-  // Restore saved bank position when switching active bank while staying on PracticeView
+  // Restore saved bank position, shuffleSeed, and studyMode when switching active bank while staying on PracticeView
   useEffect(() => {
     if (prevBankIdRef.current === bankId) return;
     prevBankIdRef.current = bankId;
@@ -581,46 +986,425 @@ export function PracticeView({
         validChapterIds.has(saved.lastChapterFilter))
         ? saved.lastChapterFilter
         : 'all';
-    const nextType: PracticeTypeKey = saved?.lastTypeFilter ?? 'all';
+    const nextTypes: QuestionType[] = saved?.lastTypeFilters ?? [];
+    const nextSeed = saved?.shuffleSeed ?? generateShuffleSeed();
+    const nextStudyMode: PracticeStudyMode = saved?.lastStudyMode ?? 'quiz';
     const nextBase = filterQuestions(allQuestions, studyState, {
       chapterId: nextChapter,
-      type: nextType,
+      types: nextTypes,
     });
     const nextList = shuffleMode
-      ? shuffleQuestions(nextBase, shuffleSeed)
+      ? shuffleQuestions(nextBase, nextSeed)
       : nextBase;
     const nextIdx = resolveSmartPracticeIndex({
       displayedQuestions: nextList,
       studyState,
       savedPos: saved,
-      typeFilter: nextType,
+      typeFilter: formatTypeSelectionKey(nextTypes),
       isManualTypeSwitch: false,
     });
+    if (shuffleMode && !saved?.shuffleSeed && bankId) {
+      saveBankPracticePosition(bankId, {
+        chapterFilter: nextChapter,
+        typeFilters: nextTypes,
+        questionId: nextList[nextIdx]?.id ?? null,
+        shuffleSeed: nextSeed,
+        studyMode: nextStudyMode,
+      });
+    }
     setTransitionKind('chapter');
     setChapterFilter(nextChapter);
-    setTypeFilter(nextType);
+    setSelectedTypes(nextTypes);
+    setShuffleSeed(nextSeed);
+    setStudyMode(nextStudyMode);
     setCurrentIndex(nextIdx);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bankId]);
 
+  // Kaoshibao Wrong-Book Mode filter, sort, & per-round tracking state
+  const questionNotesMap = useQuestionNotesMap();
+  const [localWrongArchiveTab, setLocalWrongArchiveTab] = useState<'active' | 'archived'>('active');
+  const [localWrongTimeRange, setLocalWrongTimeRange] = useState<WrongTimeRange>('all');
+  const [localWrongOnlyWithNotes, setLocalWrongOnlyWithNotes] = useState(false);
+  const [wrongChapterFilter, setWrongChapterFilter] = useState<ChapterId | 'all'>('all');
+  const [wrongTagFilter, setWrongTagFilter] = useState<string | 'all'>('all');
+  const [localWrongSortBy, setLocalWrongSortBy] = useState<WrongBookSortKey>(DEFAULT_WRONG_SORT_BY);
+
+  const wrongArchiveTab = wrongArchiveTabProp ?? localWrongArchiveTab;
+  const wrongTimeRange = wrongTimeFilterProp ?? localWrongTimeRange;
+  const wrongOnlyWithNotes = wrongOnlyWithNotesProp ?? localWrongOnlyWithNotes;
+  const wrongSortBy = wrongSortByProp ?? localWrongSortBy;
+
+  const updateWrongArchiveTab = (tab: 'active' | 'archived') => {
+    if (onChangeWrongArchiveTab) {
+      onChangeWrongArchiveTab(tab);
+    } else {
+      setLocalWrongArchiveTab(tab);
+    }
+  };
+  const updateWrongTimeRange = (range: WrongTimeRange) => {
+    if (onChangeWrongTimeFilter) {
+      onChangeWrongTimeFilter(range);
+    } else {
+      setLocalWrongTimeRange(range);
+    }
+  };
+  const toggleWrongOnlyWithNotes = () => {
+    if (onToggleWrongOnlyWithNotes) {
+      onToggleWrongOnlyWithNotes();
+    } else {
+      setLocalWrongOnlyWithNotes((v) => !v);
+    }
+  };
+  const updateWrongSortBy = (sort: WrongBookSortKey) => {
+    if (onChangeWrongSortBy) {
+      onChangeWrongSortBy(sort);
+    } else {
+      setLocalWrongSortBy(sort);
+    }
+  };
+  const resetWrongFilterPrefs = () => {
+    if (onResetWrongFilterPrefs) {
+      onResetWrongFilterPrefs();
+    } else {
+      setLocalWrongArchiveTab('active');
+      setLocalWrongTimeRange('all');
+      setLocalWrongOnlyWithNotes(false);
+      setLocalWrongSortBy(DEFAULT_WRONG_SORT_BY);
+    }
+  };
+
+  const [wrongSessionAnswers, setWrongSessionAnswers] = useState<
+    Record<string, BankWrongSessionAnswer>
+  >(() =>
+    initialHydration.wrongHydration
+      ? { ...initialHydration.wrongHydration.answeredById }
+      : {}
+  );
+  const [wrongSessionResults, setWrongSessionResults] = useState<Record<string, boolean>>(() => {
+    if (!initialHydration.wrongHydration) return {};
+    const out: Record<string, boolean> = {};
+    for (const [qid, ans] of Object.entries(initialHydration.wrongHydration.answeredById)) {
+      out[qid] = ans.isCorrect;
+    }
+    return out;
+  });
+  const [wrongSessionRetainedIds, setWrongSessionRetainedIds] = useState<string[]>(() =>
+    initialHydration.wrongHydration
+      ? [...initialHydration.wrongHydration.retainedIds]
+      : []
+  );
+
+  const activeNotesQuestionIds = useMemo(() => {
+    const set = new Set<string>();
+    if (!bankId) return set;
+    for (const q of allQuestions) {
+      const note = questionNotesMap[makeQuestionNoteKey(bankId, q.id)];
+      if (note && note.content.trim()) {
+        set.add(q.id);
+      }
+    }
+    return set;
+  }, [allQuestions, bankId, questionNotesMap]);
+
+  const { wrongActiveTotalCount, wrongArchivedTotalCount, wrongTagOptions } =
+    useMemo(() => {
+      let activeCount = 0;
+      let archivedCount = 0;
+      const tagMap = new Map<string, number>();
+
+      for (const q of allQuestions) {
+        const p = studyState.progressById[q.id];
+        if (!p || !p.inWrongBook) continue;
+        if (p.archived) {
+          archivedCount += 1;
+        } else {
+          activeCount += 1;
+        }
+        const matchesTab =
+          wrongArchiveTab === 'archived' ? Boolean(p.archived) : !p.archived;
+        if (matchesTab) {
+          const tag = getWrongQuestionTag(q);
+          tagMap.set(tag, (tagMap.get(tag) ?? 0) + 1);
+        }
+      }
+
+      const tagList = Array.from(tagMap.entries())
+        .map(([tag, count]) => ({ tag, count }))
+        .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh-CN'));
+
+      return {
+        wrongActiveTotalCount: activeCount,
+        wrongArchivedTotalCount: archivedCount,
+        wrongTagOptions: tagList,
+      };
+    }, [allQuestions, studyState.progressById, wrongArchiveTab]);
+
+  // If the selected tag no longer exists under the current tab, reset to 'all'
   useEffect(() => {
-    drillSessionAnsweredRef.current.clear();
+    if (
+      wrongTagFilter !== 'all' &&
+      !wrongTagOptions.some((item) => item.tag === wrongTagFilter)
+    ) {
+      setWrongTagFilter('all');
+    }
+  }, [wrongTagFilter, wrongTagOptions]);
+
+  useEffect(() => {
+    const wasDrillWrongOnly = prevDrillWrongOnlyRef.current;
+    prevDrillWrongOnlyRef.current = drillWrongOnly;
+    if (wasDrillWrongOnly === drillWrongOnly) return;
+
     setTransitionKind('chapter');
     if (drillWrongOnly) {
-      setDrillIds(
-        allQuestions
-          .filter((q) => studyState.progressById[q.id]?.inWrongBook)
-          .map((q) => q.id)
-      );
+      flushPendingPracticePosition();
+      preWrongDrillSnapshotRef.current = {
+        bankId,
+        chapterFilter,
+        selectedTypes: [...selectedTypes],
+        currentIndex: currentIndexRef.current,
+        questionId: activeQuestionIdRef.current,
+      };
+      setWrongChapterFilter('all');
+      setWrongTagFilter('all');
+      const nextArchiveTab = layoutMode === 'kaoshibao' ? wrongArchiveTab : 'active';
+      const nextTimeRange = layoutMode === 'kaoshibao' ? wrongTimeRange : 'all';
+      const nextOnlyWithNotes = layoutMode === 'kaoshibao' ? wrongOnlyWithNotes : false;
+      const nextActiveWrongQs = filterAndSortWrongQuestions(allQuestions, studyState, {
+        archiveTab: nextArchiveTab,
+        timeRange: nextTimeRange,
+        chapterId: 'all',
+        tag: 'all',
+        onlyWithNotes: nextOnlyWithNotes,
+        questionIdsWithNotes: activeNotesQuestionIds,
+        sortBy: wrongSortBy,
+      });
+      const liveIds = nextActiveWrongQs.map((q) => q.id);
+      const nextFilterSig = buildWrongSessionFilterSignature({
+        archiveTab: nextArchiveTab,
+        timeRange: nextTimeRange,
+        chapterId: 'all',
+        tag: 'all',
+        onlyWithNotes: nextOnlyWithNotes,
+        sortBy: wrongSortBy,
+        shuffleMode,
+        shuffleSeed,
+      });
+      const savedSession = loadBankWrongSession(bankId);
+      const canRestoreSession =
+        Boolean(savedSession) && savedSession!.filterSignature === nextFilterSig;
+      const restoredFrozenIds = canRestoreSession
+        ? restoreWrongOrderIds(
+            savedSession!.frozenOrderIds,
+            liveIds,
+            savedSession!.retainedIds
+          )
+        : liveIds;
+      const restoredAnswers: Record<string, BankWrongSessionAnswer> = canRestoreSession
+        ? { ...savedSession!.answeredById }
+        : {};
+      const restoredRetained: string[] = canRestoreSession
+        ? [...savedSession!.retainedIds]
+        : [];
+      const restoredResults: Record<string, boolean> = {};
+      for (const [qid, ans] of Object.entries(restoredAnswers)) {
+        restoredResults[qid] = ans.isCorrect;
+      }
+
+      drillSessionAnsweredRef.current = new Set(Object.keys(restoredAnswers));
+      setWrongSessionAnswers(restoredAnswers);
+      setWrongSessionResults(restoredResults);
+      setWrongSessionRetainedIds(restoredRetained);
+      setDrillIds(restoredFrozenIds);
+      setFrozenWrongOrderIds(restoredFrozenIds);
       setChapterFilter('all');
-      setTypeFilter('all');
-      setCurrentIndex(0);
+      setSelectedTypes([]);
+
+      const orderedQuestionsForIdx = restoredFrozenIds
+        .map((id) => allQuestions.find((q) => q.id === id))
+        .filter((q): q is Question => Boolean(q));
+      const orderedIdsForIdx = (
+        shuffleMode
+          ? shuffleQuestions(orderedQuestionsForIdx, shuffleSeed)
+          : orderedQuestionsForIdx
+      ).map((q) => q.id);
+      const savedPos = loadBankPracticePosition(bankId);
+      const targetWrongId = canRestoreSession
+        ? savedSession!.lastWrongQuestionId ?? savedPos?.lastWrongQuestionId ?? null
+        : savedPos?.lastWrongQuestionId ?? null;
+      const resumeIdx = resolveWrongSessionIndex(orderedIdsForIdx, targetWrongId, 0);
+      setCurrentIndex(resumeIdx);
+      persistWrongSessionNow({
+        filterSignature: nextFilterSig,
+        answeredById: restoredAnswers,
+        retainedIds: restoredRetained,
+        frozenOrderIds: restoredFrozenIds,
+        lastWrongQuestionId: orderedIdsForIdx[resumeIdx] ?? null,
+      });
     } else {
+      // Synchronously flush current wrong-book session before leaving
+      if (bankId) {
+        persistWrongSessionNow({
+          lastWrongQuestionId:
+            activeQuestionIdRef.current ??
+            wrongSessionRef.current.lastWrongQuestionId,
+        });
+      }
+      drillSessionAnsweredRef.current.clear();
+      setWrongSessionAnswers({});
+      setWrongSessionResults({});
+      setWrongSessionRetainedIds([]);
       setDrillIds(null);
+      setFrozenWrongOrderIds(null);
+      const snap = preWrongDrillSnapshotRef.current;
+      preWrongDrillSnapshotRef.current = null;
+      if (!initialQuestionId) {
+        const saved = loadBankPracticePosition(bankId);
+        const validChapterIds = new Set(chapters.map((c) => c.id));
+        const restoredChapter: ChapterId | 'all' =
+          snap && snap.bankId === bankId
+            ? snap.chapterFilter
+            : saved &&
+              (saved.lastChapterFilter === 'all' ||
+                validChapterIds.has(saved.lastChapterFilter))
+            ? saved.lastChapterFilter
+            : 'all';
+        const restoredTypes: QuestionType[] =
+          snap && snap.bankId === bankId
+            ? snap.selectedTypes
+            : saved?.lastTypeFilters ?? [];
+        const restoredSeed = saved?.shuffleSeed ?? shuffleSeed;
+        const restoredBase = filterQuestions(allQuestions, EMPTY_STUDY_STATE, {
+          chapterId: restoredChapter,
+          types: restoredTypes,
+        });
+        const restoredList = shuffleMode
+          ? shuffleQuestions(restoredBase, restoredSeed)
+          : restoredBase;
+        let restoredIdx = -1;
+        if (snap && snap.bankId === bankId && snap.questionId) {
+          restoredIdx = restoredList.findIndex((q) => q.id === snap.questionId);
+        }
+        if (restoredIdx < 0) {
+          restoredIdx = resolveSmartPracticeIndex({
+            displayedQuestions: restoredList,
+            studyState,
+            savedPos: saved,
+            typeFilter: formatTypeSelectionKey(restoredTypes),
+            isManualTypeSwitch: false,
+          });
+        }
+        setChapterFilter(restoredChapter);
+        setSelectedTypes(restoredTypes);
+        setShuffleSeed(restoredSeed);
+        setCurrentIndex(restoredIdx);
+      }
     }
     // Intentionally run when drillWrongOnly mode toggles
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drillWrongOnly]);
+
+  // Reset per-round wrong session markers when global answer marks are reset
+  useEffect(() => {
+    if (resetVersion > 0) {
+      clearBankWrongSession(bankId);
+      wrongSessionRef.current = {
+        bankId,
+        filterSignature: '',
+        answeredById: {},
+        retainedIds: [],
+        frozenOrderIds: [],
+        lastWrongQuestionId: null,
+      };
+      drillSessionAnsweredRef.current.clear();
+      setWrongSessionAnswers({});
+      setWrongSessionResults({});
+      setWrongSessionRetainedIds([]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetVersion]);
+
+  const resetKsbWrongFilterSession = (overrides?: {
+    archiveTab?: 'active' | 'archived';
+    timeRange?: WrongTimeRange;
+    chapterId?: ChapterId | 'all';
+    tag?: string;
+    onlyWithNotes?: boolean;
+    sortBy?: WrongBookSortKey;
+  }) => {
+    clearAutoNextTimer();
+    clearBankWrongSession(bankId);
+    drillSessionAnsweredRef.current.clear();
+    setWrongSessionAnswers({});
+    setWrongSessionResults({});
+    setWrongSessionRetainedIds([]);
+    const nextOrderIds = recomputeWrongOrderSnapshot(overrides);
+    const nextSig = buildWrongSessionFilterSignature({
+      archiveTab: overrides?.archiveTab ?? wrongArchiveTab,
+      timeRange: overrides?.timeRange ?? wrongTimeRange,
+      chapterId: overrides?.chapterId ?? wrongChapterFilter,
+      tag: overrides?.tag ?? wrongTagFilter,
+      onlyWithNotes: overrides?.onlyWithNotes ?? wrongOnlyWithNotes,
+      sortBy: overrides?.sortBy ?? wrongSortBy,
+      shuffleMode,
+      shuffleSeed,
+    });
+    const orderedQs = nextOrderIds
+      .map((id) => allQuestions.find((q) => q.id === id))
+      .filter((q): q is Question => Boolean(q));
+    const firstId = (
+      shuffleMode ? shuffleQuestions(orderedQs, shuffleSeed) : orderedQs
+    )[0]?.id ?? null;
+    persistWrongSessionNow({
+      filterSignature: nextSig,
+      answeredById: {},
+      retainedIds: [],
+      frozenOrderIds: nextOrderIds,
+      lastWrongQuestionId: firstId,
+    });
+    resetBoundInteractiveState();
+    setSwipeOffset(0);
+    setTransitionKind('chapter');
+    setCurrentIndex(0);
+  };
+
+  const handleResetWrongSessionRound = () => {
+    clearAutoNextTimer();
+    clearBankWrongSession(bankId);
+    drillSessionAnsweredRef.current.clear();
+    setWrongSessionAnswers({});
+    setWrongSessionResults({});
+    setWrongSessionRetainedIds([]);
+    const nextOrderIds = recomputeWrongOrderSnapshot();
+    const nextSig = buildWrongSessionFilterSignature({
+      archiveTab: layoutMode === 'kaoshibao' ? wrongArchiveTab : 'active',
+      timeRange: layoutMode === 'kaoshibao' ? wrongTimeRange : 'all',
+      chapterId: layoutMode === 'kaoshibao' ? wrongChapterFilter : 'all',
+      tag: layoutMode === 'kaoshibao' ? wrongTagFilter : 'all',
+      onlyWithNotes: layoutMode === 'kaoshibao' ? wrongOnlyWithNotes : false,
+      sortBy: wrongSortBy,
+      shuffleMode,
+      shuffleSeed,
+    });
+    setDrillIds(nextOrderIds);
+    const orderedQs = nextOrderIds
+      .map((id) => allQuestions.find((q) => q.id === id))
+      .filter((q): q is Question => Boolean(q));
+    const firstId = (
+      shuffleMode ? shuffleQuestions(orderedQs, shuffleSeed) : orderedQs
+    )[0]?.id ?? null;
+    persistWrongSessionNow({
+      filterSignature: nextSig,
+      answeredById: {},
+      retainedIds: [],
+      frozenOrderIds: nextOrderIds,
+      lastWrongQuestionId: firstId,
+    });
+    resetBoundInteractiveState();
+    setSwipeOffset(0);
+    setTransitionKind('chapter');
+    setCurrentIndex(0);
+  };
 
   // Reset index and isolated temp progress when entering a new custom targeted session
   useEffect(() => {
@@ -657,23 +1441,101 @@ export function PracticeView({
         return allQuestions.filter((q) => idSet.has(q.id));
       }
     }
-    if (drillWrongOnly && drillIds) {
-      const idSet = new Set(drillIds);
-      return allQuestions.filter((q) => idSet.has(q.id));
+    if (drillWrongOnly && layoutMode === 'kaoshibao') {
+      const liveFiltered = filterAndSortWrongQuestions(allQuestions, studyState, {
+        archiveTab: wrongArchiveTab,
+        timeRange: wrongTimeRange,
+        chapterId: wrongChapterFilter,
+        tag: wrongTagFilter,
+        onlyWithNotes: wrongOnlyWithNotes,
+        questionIdsWithNotes: activeNotesQuestionIds,
+        sortBy: wrongSortBy,
+      });
+      const liveMap = new Map<string, Question>();
+      for (const q of liveFiltered) liveMap.set(q.id, q);
+      for (const id of wrongSessionRetainedIds) {
+        if (!liveMap.has(id)) {
+          const found = allQuestions.find((q) => q.id === id);
+          if (found) liveMap.set(id, found);
+        }
+      }
+      if (frozenWrongOrderIds && frozenWrongOrderIds.length > 0) {
+        const ordered: Question[] = [];
+        const seen = new Set<string>();
+        for (const id of frozenWrongOrderIds) {
+          const q = liveMap.get(id);
+          if (q) {
+            ordered.push(q);
+            seen.add(id);
+          }
+        }
+        // Append any newly added wrong questions at the tail without shifting existing indices
+        for (const q of liveFiltered) {
+          if (!seen.has(q.id)) {
+            ordered.push(q);
+          }
+        }
+        return ordered;
+      }
+      return Array.from(liveMap.values());
     }
-    // PracticeView only filters by chapterId/type here, so omit studyState dependency
+    if (drillWrongOnly && drillIds) {
+      const byId = new Map<string, Question>();
+      for (const q of allQuestions) byId.set(q.id, q);
+      if (frozenWrongOrderIds && frozenWrongOrderIds.length > 0) {
+        const idSet = new Set(drillIds);
+        const ordered: Question[] = [];
+        const seen = new Set<string>();
+        for (const id of frozenWrongOrderIds) {
+          if (!idSet.has(id)) continue;
+          const q = byId.get(id);
+          if (q) {
+            ordered.push(q);
+            seen.add(id);
+          }
+        }
+        for (const id of drillIds) {
+          if (seen.has(id)) continue;
+          const q = byId.get(id);
+          if (q) ordered.push(q);
+        }
+        return ordered;
+      }
+      const idSet = new Set(drillIds);
+      return allQuestions
+        .filter((q) => idSet.has(q.id))
+        .sort((a, b) =>
+          compareWrongEntries(
+            { question: a, progress: studyState.progressById[a.id] },
+            { question: b, progress: studyState.progressById[b.id] },
+            wrongSortBy
+          )
+        );
+    }
+    // PracticeView only filters by chapterId/types here, so omit studyState dependency
     // to prevent unrelated answer updates from recomputing the list
     return filterQuestions(allQuestions, EMPTY_STUDY_STATE, {
       chapterId: chapterFilter,
-      type: typeFilter,
+      types: selectedTypes,
     });
   }, [
     customPracticeSession,
     allQuestions,
     chapterFilter,
-    typeFilter,
+    selectedTypes,
     drillWrongOnly,
     drillIds,
+    frozenWrongOrderIds,
+    layoutMode,
+    studyState,
+    wrongArchiveTab,
+    wrongTimeRange,
+    wrongChapterFilter,
+    wrongTagFilter,
+    wrongOnlyWithNotes,
+    activeNotesQuestionIds,
+    wrongSortBy,
+    wrongSessionRetainedIds,
   ]);
 
   const displayedQuestions = useMemo(() => {
@@ -709,9 +1571,9 @@ export function PracticeView({
     }
 
     const existsInBank = allQuestions.some((q) => q.id === initialQuestionId);
-    if (existsInBank && (chapterFilter !== 'all' || typeFilter !== 'all')) {
+    if (existsInBank && (chapterFilter !== 'all' || selectedTypes.length > 0)) {
       setChapterFilter('all');
-      setTypeFilter('all');
+      setSelectedTypes([]);
       return;
     }
 
@@ -724,7 +1586,7 @@ export function PracticeView({
     displayedQuestions,
     allQuestions,
     chapterFilter,
-    typeFilter,
+    selectedTypesKey,
   ]);
 
   // Clamp index when filter shrinks list
@@ -739,17 +1601,30 @@ export function PracticeView({
 
   const currentQuestion = displayedQuestions[currentIndex] ?? null;
 
-  // Debounce persisting bank + typeFilter + chapterFilter + questionId so rapid clicks never block localStorage
+  // Persist independent wrong-book session & resume position immediately when moving inside wrong-book mode
+  useEffect(() => {
+    if (!drillWrongOnly || isCustomSession || !bankId || !currentQuestion) return;
+    if (prevBankIdRef.current !== bankId) return;
+    saveLastWrongQuestionId(bankId, currentQuestion.id);
+    if (wrongSessionRef.current.bankId === bankId && wrongSessionRef.current.filterSignature) {
+      persistWrongSessionNow({ lastWrongQuestionId: currentQuestion.id });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bankId, drillWrongOnly, isCustomSession, currentQuestion?.id]);
+
+  // Debounce persisting bank + selectedTypes + chapterFilter + questionId + shuffleSeed + studyMode
   useEffect(() => {
     if (drillWrongOnly || isCustomSession || !bankId || !currentQuestion) return;
     if (prevBankIdRef.current !== bankId) return;
     pendingPracticePosRef.current = {
       bankId,
       payload: {
-        typeFilter,
+        typeFilters: selectedTypes,
         chapterFilter,
         questionId: currentQuestion.id,
         alsoRecordQuestionType: currentQuestion.type,
+        shuffleSeed,
+        studyMode,
       },
     };
     if (practicePosTimerRef.current !== null) {
@@ -767,19 +1642,40 @@ export function PracticeView({
     bankId,
     drillWrongOnly,
     isCustomSession,
-    typeFilter,
+    selectedTypes,
+    selectedTypesKey,
     chapterFilter,
+    shuffleSeed,
+    studyMode,
     currentQuestion?.id,
     currentQuestion?.type,
   ]);
 
-  const handleSelectTypeFilter = (nextType: PracticeTypeKey) => {
+  const handleChangeStudyMode = (nextMode: PracticeStudyMode) => {
+    clearAutoNextTimer();
+    patchBoundState({ flashcardFlipped: false });
+    setStudyMode(nextMode);
+    if (!drillWrongOnly && !isCustomSession && bankId) {
+      flushPendingPracticePosition();
+      saveBankPracticePosition(bankId, {
+        typeFilters: selectedTypes,
+        chapterFilter,
+        questionId: currentQuestion?.id ?? null,
+        shuffleSeed,
+        studyMode: nextMode,
+      });
+    }
+  };
+
+  const handleSelectTypeFilter = (targetType: PracticeTypeKey) => {
     clearAutoNextTimer();
     resetBoundInteractiveState();
     setSwipeOffset(0);
+    const nextTypes = toggleSelectedQuestionType(selectedTypes, targetType);
+    const nextKey = formatTypeSelectionKey(nextTypes);
     const nextBase = filterQuestions(allQuestions, studyState, {
       chapterId: chapterFilter,
-      type: nextType,
+      types: nextTypes,
     });
     const nextList = shuffleMode
       ? shuffleQuestions(nextBase, shuffleSeed)
@@ -789,11 +1685,11 @@ export function PracticeView({
       displayedQuestions: nextList,
       studyState,
       savedPos: saved,
-      typeFilter: nextType,
-      isManualTypeSwitch: nextType !== 'all',
+      typeFilter: nextKey,
+      isManualTypeSwitch: nextTypes.length > 0,
     });
-    setTransitionKind(resolveTypeSwitchTransition(typeFilter, nextType));
-    setTypeFilter(nextType);
+    setTransitionKind(resolveTypeSwitchTransition(selectedTypesKey, nextKey));
+    setSelectedTypes(nextTypes);
     setCurrentIndex(nextIdx);
   };
 
@@ -803,7 +1699,7 @@ export function PracticeView({
     setSwipeOffset(0);
     const nextBase = filterQuestions(allQuestions, studyState, {
       chapterId: nextChapter,
-      type: typeFilter,
+      types: selectedTypes,
     });
     const nextList = shuffleMode
       ? shuffleQuestions(nextBase, shuffleSeed)
@@ -813,7 +1709,7 @@ export function PracticeView({
       displayedQuestions: nextList,
       studyState,
       savedPos: saved,
-      typeFilter,
+      typeFilter: selectedTypesKey,
       isManualTypeSwitch: false,
     });
     setTransitionKind('chapter');
@@ -842,17 +1738,34 @@ export function PracticeView({
       (initialQuestionForceFresh &&
         initialQuestionId === currentQuestion.id)
     : false;
+  const sessionWrongAnswer =
+    drillWrongOnly && currentQuestion
+      ? wrongSessionAnswers[currentQuestion.id]
+      : undefined;
   const shouldRestoreCurrent =
     !isForcedFreshCurrent &&
     (!drillWrongOnly ||
       (currentQuestion
-        ? drillSessionAnsweredRef.current.has(currentQuestion.id)
+        ? drillSessionAnsweredRef.current.has(currentQuestion.id) ||
+          Boolean(sessionWrongAnswer)
         : false));
-  const restoredFallback = getInitialQuestionViewState(
+  const baseRestoredFallback = getInitialQuestionViewState(
     currentQuestion,
     currentProgress,
     { restoreSavedAnswer: shouldRestoreCurrent }
   );
+  const restoredFallback =
+    shouldRestoreCurrent && sessionWrongAnswer && currentQuestion
+      ? {
+          ...baseRestoredFallback,
+          selectedKeys: [...sessionWrongAnswer.selectedKeys],
+          submitted: true,
+          lastResult: sessionWrongAnswer.isCorrect,
+          caseAnswerRevealed: isSubjectiveQuestion(currentQuestion.type)
+            ? true
+            : baseRestoredFallback.caseAnswerRevealed,
+        }
+      : baseRestoredFallback;
   const isStateBoundToCurrent =
     Boolean(currentQuestion) &&
     boundState.ownerKey === questionStateOwnerKey &&
@@ -919,7 +1832,8 @@ export function PracticeView({
     answeredQuestionId: isStateBoundToCurrent ? boundState.questionId : null,
     submitted: isStateBoundToCurrent ? boundState.submitted : false,
     hasRestoredSavedAttempt: Boolean(
-      shouldRestoreCurrent && currentProgress && currentProgress.attempts > 0
+      shouldRestoreCurrent &&
+        (sessionWrongAnswer || (currentProgress && currentProgress.attempts > 0))
     ),
   });
   const isCurrentQuestionAnswered =
@@ -929,8 +1843,7 @@ export function PracticeView({
       ? boundState.questionId === currentQuestion?.id
       : Boolean(
           shouldRestoreCurrent &&
-            currentProgress &&
-            currentProgress.attempts > 0
+            (sessionWrongAnswer || (currentProgress && currentProgress.attempts > 0))
         ));
 
   // Cancel any pending auto-next timer when question, drill mode, session, or reset changes
@@ -1034,6 +1947,36 @@ export function PracticeView({
       return;
     }
     freshRedoQuestionIdsRef.current.delete(question.id);
+    if (drillWrongOnly) {
+      const answerEntry: BankWrongSessionAnswer = {
+        isCorrect,
+        selectedKeys: [...keys],
+        answeredAt: Date.now(),
+      };
+      const nextAnswers = {
+        ...wrongSessionRef.current.answeredById,
+        [question.id]: answerEntry,
+      };
+      let nextRetained = wrongSessionRef.current.retainedIds;
+      if (isCorrect && wrongClearThreshold > 0) {
+        const prevProg = studyState.progressById[question.id];
+        const prevStreak = Math.max(0, prevProg?.wrongClearStreak ?? 0);
+        if (prevProg?.inWrongBook && prevStreak + 1 >= wrongClearThreshold) {
+          if (!nextRetained.includes(question.id)) {
+            nextRetained = [...nextRetained, question.id];
+          }
+          setWrongSessionRetainedIds(nextRetained);
+        }
+      }
+      drillSessionAnsweredRef.current.add(question.id);
+      setWrongSessionAnswers(nextAnswers);
+      setWrongSessionResults((prev) => ({ ...prev, [question.id]: isCorrect }));
+      persistWrongSessionNow({
+        answeredById: nextAnswers,
+        retainedIds: nextRetained,
+        lastWrongQuestionId: question.id,
+      });
+    }
     onRecordAttempt(question, keys, isCorrect, opts);
   };
 
@@ -1049,6 +1992,7 @@ export function PracticeView({
       return;
     }
     const scheduledFromQuestionId = currentQuestion.id;
+    const delayMs = clampAutoNextDelayMs(autoNextDelayMs);
     setAutoNextPending(true);
     autoNextTimerRef.current = window.setTimeout(() => {
       autoNextTimerRef.current = null;
@@ -1063,7 +2007,7 @@ export function PracticeView({
       setCurrentIndex((i) =>
         i < displayedQuestions.length - 1 ? i + 1 : i
       );
-    }, 750);
+    }, delayMs);
   };
 
   const handleSelectOption = (
@@ -1161,6 +2105,44 @@ export function PracticeView({
     scheduleAutoNextIfEnabled(isCorrect);
   };
 
+  const handleSelectMatchingOption = (subIdx: number, optionKey: string) => {
+    if (isSwipeClickBlocked()) return;
+    if (!currentQuestion || !isMatchingQuestion(currentQuestion.type)) return;
+    if (studyMode !== 'quiz' || isCurrentQuestionAnswered) return;
+    const subs = normalizeMatchingSubQuestions(currentQuestion);
+    const next = Array.from(
+      { length: Math.max(subs.length, subIdx + 1) },
+      (_, idx) => (idx === subIdx ? optionKey : selectedKeys[idx] ?? '')
+    );
+    patchBoundState({ selectedKeys: next });
+  };
+
+  const handleSubmitMatching = () => {
+    if (isSwipeClickBlocked()) return;
+    if (!currentQuestion || !isMatchingQuestion(currentQuestion.type)) return;
+    if (isCurrentQuestionAnswered) return;
+    const subs = normalizeMatchingSubQuestions(currentQuestion);
+    if (subs.length === 0) return;
+    const normalizedSelections = subs.map((_, idx) =>
+      (selectedKeys[idx] ?? '').trim().toUpperCase()
+    );
+    if (normalizedSelections.some((v) => !v)) return;
+    const isCorrect = gradeQuestion(currentQuestion, normalizedSelections);
+    if (drillWrongOnly) {
+      drillSessionAnsweredRef.current.add(currentQuestion.id);
+    }
+    patchBoundState({
+      selectedKeys: normalizedSelections,
+      submitted: true,
+      lastResult: isCorrect,
+      freshAnswerNonce: freshAnswerNonce + 1,
+    });
+    recordPracticeAttempt(currentQuestion, normalizedSelections, isCorrect, {
+      clearWrongOnCorrect: drillWrongOnly,
+    });
+    scheduleAutoNextIfEnabled(isCorrect);
+  };
+
   const handleCaseSelfAssess = (mastered: boolean) => {
     if (!currentQuestion || !isSubjectiveQuestion(currentQuestion.type)) return;
     if (mastered && caseNote.trim().length < 4) return;
@@ -1184,11 +2166,31 @@ export function PracticeView({
     clearAutoNextTimer();
     if (currentQuestion) {
       drillSessionAnsweredRef.current.delete(currentQuestion.id);
+      if (drillWrongOnly) {
+        const nextAnswers = { ...wrongSessionRef.current.answeredById };
+        delete nextAnswers[currentQuestion.id];
+        setWrongSessionAnswers(nextAnswers);
+        setWrongSessionResults((prev) => {
+          if (!(currentQuestion.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[currentQuestion.id];
+          return next;
+        });
+        persistWrongSessionNow({
+          answeredById: nextAnswers,
+          lastWrongQuestionId: currentQuestion.id,
+        });
+      }
     }
     const resetKeys =
       currentQuestion && isFillBlankQuestion(currentQuestion.type)
         ? Array.from(
             { length: normalizeFillBlankAnswers(currentQuestion).length },
+            () => ''
+          )
+        : currentQuestion && isMatchingQuestion(currentQuestion.type)
+        ? Array.from(
+            { length: normalizeMatchingSubQuestions(currentQuestion).length },
             () => ''
           )
         : [];
@@ -1223,6 +2225,9 @@ export function PracticeView({
     }
     const nextIdx = Math.max(0, Math.min(maxIdx, currentIndexRef.current - 1));
     currentIndexRef.current = nextIdx;
+    if (drillWrongOnly && !isCustomSession && displayedQuestions[nextIdx]) {
+      persistWrongSessionNow({ lastWrongQuestionId: displayedQuestions[nextIdx].id });
+    }
     resetBoundInteractiveState();
     setSwipeOffset(0);
     setTransitionKind('prev');
@@ -1243,6 +2248,9 @@ export function PracticeView({
     }
     const nextIdx = Math.max(0, Math.min(maxIdx, currentIndexRef.current + 1));
     currentIndexRef.current = nextIdx;
+    if (drillWrongOnly && !isCustomSession && displayedQuestions[nextIdx]) {
+      persistWrongSessionNow({ lastWrongQuestionId: displayedQuestions[nextIdx].id });
+    }
     resetBoundInteractiveState();
     setSwipeOffset(0);
     setTransitionKind('next');
@@ -1250,13 +2258,199 @@ export function PracticeView({
     scrollCardIntoViewIfNeeded(false);
   };
 
+  const handleRemoveCurrentWrongInKaoshibao = () => {
+    if (!currentQuestion) return;
+    clearAutoNextTimer();
+    const removedId = currentQuestion.id;
+    const nextLength = Math.max(0, displayedQuestions.length - 1);
+    const nextIdx =
+      nextLength === 0 ? 0 : Math.min(currentIndexRef.current, nextLength - 1);
+
+    drillSessionAnsweredRef.current.delete(removedId);
+    const nextAnswers = { ...wrongSessionRef.current.answeredById };
+    delete nextAnswers[removedId];
+    const nextRetained = wrongSessionRef.current.retainedIds.filter((id) => id !== removedId);
+    const nextFrozen = wrongSessionRef.current.frozenOrderIds.filter((id) => id !== removedId);
+    const remainingQuestions = displayedQuestions.filter((q) => q.id !== removedId);
+    const nextParkedId = remainingQuestions[nextIdx]?.id ?? null;
+
+    setWrongSessionAnswers(nextAnswers);
+    setWrongSessionRetainedIds((prev) => prev.filter((id) => id !== removedId));
+    setFrozenWrongOrderIds((prev) =>
+      prev ? prev.filter((id) => id !== removedId) : prev
+    );
+    setWrongSessionResults((prev) => {
+      if (!(removedId in prev)) return prev;
+      const next = { ...prev };
+      delete next[removedId];
+      return next;
+    });
+    if (drillWrongOnly && !isCustomSession) {
+      persistWrongSessionNow({
+        answeredById: nextAnswers,
+        retainedIds: nextRetained,
+        frozenOrderIds: nextFrozen,
+        lastWrongQuestionId: nextParkedId,
+      });
+    }
+    onRemoveWrong(removedId);
+    currentIndexRef.current = nextIdx;
+    resetBoundInteractiveState();
+    setSwipeOffset(0);
+    setTransitionKind('next');
+    setCurrentIndex(nextIdx);
+  };
+
+  const handleClearAllWrongInKaoshibao = () => {
+    clearAutoNextTimer();
+    clearBankWrongSession(bankId);
+    wrongSessionRef.current = {
+      bankId,
+      filterSignature: wrongSessionRef.current.filterSignature,
+      answeredById: {},
+      retainedIds: [],
+      frozenOrderIds: [],
+      lastWrongQuestionId: null,
+    };
+    drillSessionAnsweredRef.current.clear();
+    setWrongSessionAnswers({});
+    setWrongSessionResults({});
+    setWrongSessionRetainedIds([]);
+    setFrozenWrongOrderIds([]);
+    resetBoundInteractiveState();
+    setSwipeOffset(0);
+    setCurrentIndex(0);
+    onClearAllWrong?.();
+  };
+
+  const handleToggleArchiveCurrentWrongInKaoshibao = () => {
+    if (!currentQuestion || !onToggleArchiveWrong) return;
+    clearAutoNextTimer();
+    const targetId = currentQuestion.id;
+    const currentlyArchived = Boolean(currentProgress?.archived);
+    const nextLength = Math.max(0, displayedQuestions.length - 1);
+    const nextIdx =
+      nextLength === 0 ? 0 : Math.min(currentIndexRef.current, nextLength - 1);
+    const nextAnswers = { ...wrongSessionRef.current.answeredById };
+    delete nextAnswers[targetId];
+    const nextRetained = wrongSessionRef.current.retainedIds.filter((id) => id !== targetId);
+    const nextFrozen = wrongSessionRef.current.frozenOrderIds.filter((id) => id !== targetId);
+    const remainingQuestions = displayedQuestions.filter((q) => q.id !== targetId);
+    const nextParkedId = remainingQuestions[nextIdx]?.id ?? null;
+
+    setWrongSessionAnswers(nextAnswers);
+    setWrongSessionRetainedIds((prev) => prev.filter((id) => id !== targetId));
+    setFrozenWrongOrderIds((prev) =>
+      prev ? prev.filter((id) => id !== targetId) : prev
+    );
+    if (drillWrongOnly && !isCustomSession) {
+      persistWrongSessionNow({
+        answeredById: nextAnswers,
+        retainedIds: nextRetained,
+        frozenOrderIds: nextFrozen,
+        lastWrongQuestionId: nextParkedId,
+      });
+    }
+    onToggleArchiveWrong(targetId, !currentlyArchived);
+    currentIndexRef.current = nextIdx;
+    resetBoundInteractiveState();
+    setSwipeOffset(0);
+    setTransitionKind('next');
+    setCurrentIndex(nextIdx);
+  };
+
+  const slayLastTriggeredAtRef = useRef(0);
+  const handleSlayCurrentQuestion = () => {
+    if (!currentQuestion) return;
+    const now = Date.now();
+    if (now - slayLastTriggeredAtRef.current < 260) return;
+    slayLastTriggeredAtRef.current = now;
+    clearAutoNextTimer();
+
+    const targetId = currentQuestion.id;
+    const isKsbWrong = layoutMode === 'kaoshibao' && drillWrongOnly;
+
+    if (currentProgress?.inWrongBook) {
+      setWrongSessionRetainedIds((prev) => prev.filter((id) => id !== targetId));
+      setFrozenWrongOrderIds((prev) =>
+        prev ? prev.filter((id) => id !== targetId) : prev
+      );
+      onRemoveWrong(targetId);
+    }
+
+    if (!currentProgress || !currentProgress.lastCorrect) {
+      let masterKeys: string[] = [];
+      if (isMatchingQuestion(currentQuestion.type)) {
+        masterKeys = normalizeMatchingSubQuestions(currentQuestion).map((sq) =>
+          sq.answer.trim().toUpperCase()
+        );
+      } else if (isFillBlankQuestion(currentQuestion.type)) {
+        masterKeys = normalizeFillBlankAnswers(currentQuestion).map(
+          (accepted) => accepted[0] ?? ''
+        );
+      } else if (!isSubjectiveQuestion(currentQuestion.type)) {
+        masterKeys = [...currentQuestion.correctAnswers];
+      }
+      if (drillWrongOnly && !isKsbWrong) {
+        drillSessionAnsweredRef.current.add(targetId);
+      }
+      onRecordAttempt(currentQuestion, masterKeys, true, {
+        clearWrongOnCorrect: true,
+      });
+    }
+
+    if (isKsbWrong) {
+      const nextLength = Math.max(0, displayedQuestions.length - 1);
+      const nextIdx =
+        nextLength === 0 ? 0 : Math.min(currentIndexRef.current, nextLength - 1);
+      const remainingQuestions = displayedQuestions.filter((q) => q.id !== targetId);
+      const nextAnswers = { ...wrongSessionRef.current.answeredById };
+      delete nextAnswers[targetId];
+      const nextRetained = wrongSessionRef.current.retainedIds.filter((id) => id !== targetId);
+      const nextFrozen = wrongSessionRef.current.frozenOrderIds.filter((id) => id !== targetId);
+      setWrongSessionAnswers(nextAnswers);
+      persistWrongSessionNow({
+        answeredById: nextAnswers,
+        retainedIds: nextRetained,
+        frozenOrderIds: nextFrozen,
+        lastWrongQuestionId: remainingQuestions[nextIdx]?.id ?? null,
+      });
+      currentIndexRef.current = nextIdx;
+      resetBoundInteractiveState();
+      setSwipeOffset(0);
+      setTransitionKind('next');
+      setCurrentIndex(nextIdx);
+      return;
+    }
+
+    if (currentIndexRef.current < displayedQuestions.length - 1) {
+      goNext(false);
+    }
+  };
+
   const handleReshuffle = () => {
     clearAutoNextTimer();
     resetBoundInteractiveState();
     setSwipeOffset(0);
     setTransitionKind('shuffle');
-    setShuffleSeed((prev) => prev + 137 + (Date.now() % 97));
+    const nextSeed = generateShuffleSeed(shuffleSeed);
+    setShuffleSeed(nextSeed);
     setCurrentIndex(0);
+    if (!drillWrongOnly && !isCustomSession && bankId) {
+      if (practicePosTimerRef.current !== null) {
+        window.clearTimeout(practicePosTimerRef.current);
+        practicePosTimerRef.current = null;
+      }
+      pendingPracticePosRef.current = null;
+      const nextList = shuffleQuestions(baseFilteredQuestions, nextSeed);
+      saveBankPracticePosition(bankId, {
+        typeFilters: selectedTypes,
+        chapterFilter,
+        questionId: nextList[0]?.id ?? currentQuestion?.id ?? null,
+        shuffleSeed: nextSeed,
+        studyMode,
+      });
+    }
   };
 
   const handleToggleShuffleClick = () => {
@@ -1265,7 +2459,23 @@ export function PracticeView({
     setSwipeOffset(0);
     setTransitionKind('shuffle');
     if (!shuffleMode) {
-      setShuffleSeed((prev) => prev + 137 + (Date.now() % 97));
+      const nextSeed = generateShuffleSeed(shuffleSeed);
+      setShuffleSeed(nextSeed);
+      if (!drillWrongOnly && !isCustomSession && bankId) {
+        if (practicePosTimerRef.current !== null) {
+          window.clearTimeout(practicePosTimerRef.current);
+          practicePosTimerRef.current = null;
+        }
+        pendingPracticePosRef.current = null;
+        const nextList = shuffleQuestions(baseFilteredQuestions, nextSeed);
+        saveBankPracticePosition(bankId, {
+          typeFilters: selectedTypes,
+          chapterFilter,
+          questionId: nextList[0]?.id ?? currentQuestion?.id ?? null,
+          shuffleSeed: nextSeed,
+          studyMode,
+        });
+      }
     }
     onToggleShuffle();
     setCurrentIndex(0);
@@ -1420,6 +2630,13 @@ export function PracticeView({
   // Keyboard shortcuts: A-E to answer, Enter to submit multi, ArrowLeft/Right to navigate
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        repairModalOpen ||
+        (typeof document !== 'undefined' &&
+          Boolean(document.querySelector('[role="dialog"][aria-modal="true"]')))
+      ) {
+        return;
+      }
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (!currentQuestion) return;
@@ -1437,7 +2654,8 @@ export function PracticeView({
       } else if (
         studyMode === 'quiz' &&
         !isCurrentQuestionAnswered &&
-        currentQuestion.options
+        currentQuestion.options &&
+        !isMatchingQuestion(currentQuestion.type)
       ) {
         const upper = e.key.toUpperCase();
         const match = currentQuestion.options.find((o) => o.key === upper);
@@ -1458,6 +2676,7 @@ export function PracticeView({
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    repairModalOpen,
     currentQuestion,
     currentIndex,
     displayedQuestions.length,
@@ -1473,6 +2692,9 @@ export function PracticeView({
     : false;
   const isCurrentFillBlank = currentQuestion
     ? isFillBlankQuestion(currentQuestion.type)
+    : false;
+  const isCurrentMatching = currentQuestion
+    ? isMatchingQuestion(currentQuestion.type)
     : false;
   const expectedBlanks = useMemo(
     () =>
@@ -1490,6 +2712,22 @@ export function PracticeView({
         : null,
     [currentQuestion, isCurrentQuestionAnswered, selectedKeys]
   );
+  const matchingSubs = useMemo(
+    () =>
+      currentQuestion && isMatchingQuestion(currentQuestion.type)
+        ? normalizeMatchingSubQuestions(currentQuestion)
+        : [],
+    [currentQuestion]
+  );
+  const matchingGrade = useMemo(
+    () =>
+      currentQuestion &&
+      isMatchingQuestion(currentQuestion.type) &&
+      isCurrentQuestionAnswered
+        ? gradeMatchingQuestion(currentQuestion, selectedKeys)
+        : null,
+    [currentQuestion, isCurrentQuestionAnswered, selectedKeys]
+  );
 
   const showExplanation =
     studyMode === 'recite' ||
@@ -1500,7 +2738,7 @@ export function PracticeView({
           (isStateBoundToCurrent || shouldRestoreCurrent))));
 
   const activeMobileFilterCount =
-    (typeFilter !== 'all' ? 1 : 0) +
+    selectedTypes.length +
     (shuffleMode ? 1 : 0) +
     (autoNextOnCorrect ? 1 : 0);
 
@@ -1514,7 +2752,7 @@ export function PracticeView({
   const cardTransitionKey = buildPracticeCardTransitionKey({
     questionId: currentQuestion?.id ?? null,
     chapterFilter,
-    typeFilter,
+    typeFilter: selectedTypesKey,
     drillWrongOnly,
     customSessionId: customPracticeSession?.id ?? null,
     shuffleMode,
@@ -1529,7 +2767,7 @@ export function PracticeView({
   const cardContentFadeClass = hasCardTransitionedRef.current
     ? 'practice-content-fade-in'
     : '';
-  const deckScopeKey = `${chapterFilter}|${typeFilter}|${
+  const deckScopeKey = `${chapterFilter}|${selectedTypesKey}|${
     drillWrongOnly ? 'wrong' : 'std'
   }|${customPracticeSession?.id ?? 'base'}|${shuffleMode ? shuffleSeed : 0}`;
   const prevDeckScopeRef = useRef(deckScopeKey);
@@ -1541,6 +2779,213 @@ export function PracticeView({
   const deckEnterClass = hasDeckTransitionedRef.current
     ? 'practice-deck-enter'
     : '';
+
+  const jumpToQuestionIndex = (idx: number) => {
+    clearAutoNextTimer();
+    const maxIdx = Math.max(0, displayedQuestions.length - 1);
+    const clamped = Math.max(0, Math.min(maxIdx, idx));
+    const dir = resolveIndexTransition(currentIndexRef.current, clamped);
+    currentIndexRef.current = clamped;
+    if (drillWrongOnly && !isCustomSession && displayedQuestions[clamped]) {
+      persistWrongSessionNow({ lastWrongQuestionId: displayedQuestions[clamped].id });
+    }
+    resetBoundInteractiveState();
+    setSwipeOffset(0);
+    setTransitionKind(dir);
+    setCurrentIndex(clamped);
+  };
+
+  if (layoutMode === 'kaoshibao') {
+    return (
+      <>
+        <KaoshibaoPracticeShell
+          bankId={bankId ?? activeBank?.id ?? null}
+          bankName={activeBank?.name ?? '当前题库'}
+          chapters={chapters}
+          allQuestions={allQuestions}
+          displayedQuestions={displayedQuestions}
+          currentIndex={currentIndex}
+          currentQuestion={currentQuestion}
+          currentProgress={currentProgress}
+          effectiveStudyState={effectiveStudyState}
+          overallStats={overallStats}
+          theme={theme}
+          studyMode={studyMode}
+          chapterFilter={chapterFilter}
+          selectedTypes={selectedTypes}
+          shuffleMode={shuffleMode}
+          onReshuffle={handleReshuffle}
+          autoNextOnCorrect={autoNextOnCorrect}
+          autoNextDelayMs={autoNextDelayMs}
+          onChangeAutoNextDelayMs={onChangeAutoNextDelayMs}
+          wrongClearThreshold={wrongClearThreshold}
+          onChangeWrongClearThreshold={onChangeWrongClearThreshold}
+          wrongArchiveTab={wrongArchiveTab}
+          wrongTimeRange={wrongTimeRange}
+          wrongOnlyWithNotes={wrongOnlyWithNotes}
+          wrongChapterFilter={wrongChapterFilter}
+          wrongTagFilter={wrongTagFilter}
+          wrongSortBy={wrongSortBy}
+          wrongActiveTotalCount={wrongActiveTotalCount}
+          wrongArchivedTotalCount={wrongArchivedTotalCount}
+          wrongTagOptions={wrongTagOptions}
+          wrongSessionResults={wrongSessionResults}
+          onChangeWrongArchiveTab={(tab) => {
+            updateWrongArchiveTab(tab);
+            setWrongTagFilter('all');
+            resetKsbWrongFilterSession({ archiveTab: tab, tag: 'all' });
+          }}
+          onChangeWrongTimeRange={(range) => {
+            updateWrongTimeRange(range);
+            resetKsbWrongFilterSession({ timeRange: range });
+          }}
+          onToggleWrongOnlyWithNotes={() => {
+            const nextNotes = !wrongOnlyWithNotes;
+            toggleWrongOnlyWithNotes();
+            resetKsbWrongFilterSession({ onlyWithNotes: nextNotes });
+          }}
+          onChangeWrongChapterFilter={(cid) => {
+            setWrongChapterFilter(cid);
+            resetKsbWrongFilterSession({ chapterId: cid });
+          }}
+          onChangeWrongTagFilter={(tag) => {
+            setWrongTagFilter(tag);
+            resetKsbWrongFilterSession({ tag });
+          }}
+          onChangeWrongSortBy={(sort) => {
+            updateWrongSortBy(sort);
+            resetKsbWrongFilterSession({ sortBy: sort });
+          }}
+          onResetWrongFilters={() => {
+            resetWrongFilterPrefs();
+            setWrongChapterFilter('all');
+            setWrongTagFilter('all');
+            resetKsbWrongFilterSession({
+              archiveTab: 'active',
+              timeRange: 'all',
+              chapterId: 'all',
+              tag: 'all',
+              onlyWithNotes: false,
+              sortBy: 'order',
+            });
+          }}
+          onResetWrongSessionRound={
+            drillWrongOnly ? handleResetWrongSessionRound : undefined
+          }
+          onRemoveCurrentWrong={handleRemoveCurrentWrongInKaoshibao}
+          onToggleArchiveCurrentWrong={
+            onToggleArchiveWrong
+              ? handleToggleArchiveCurrentWrongInKaoshibao
+              : undefined
+          }
+          onClearAllWrong={handleClearAllWrongInKaoshibao}
+          onLaunchWrongTagExam={onLaunchWrongTagExam}
+          onOpenAiTargetedQuiz={onOpenAiTargetedQuiz}
+          onEnterWrongDrill={onEnterWrongDrill}
+          onOpenLegacyWrongList={onOpenLegacyWrongList}
+          showComboAnimation={showComboAnimation}
+          showAffinityToast={showAffinityToast}
+          stemFontSize={stemFontSize}
+          optionFontSize={optionFontSize}
+          kaoshibaoShowMascot={kaoshibaoShowMascot}
+          soundSettings={soundSettings}
+          siteOnlineCount={siteOnlineCount}
+          hasStudyChatUnread={hasStudyChatUnread}
+          hasUnreadAnnouncements={hasUnreadAnnouncements}
+          drillWrongOnly={drillWrongOnly}
+          customPracticeSession={customPracticeSession}
+          isBookmarked={isBookmarked}
+          submitted={submitted}
+          selectedKeys={selectedKeys}
+          lastResult={lastResult}
+          caseNote={caseNote}
+          caseAnswerRevealed={caseAnswerRevealed}
+          flashcardFlipped={flashcardFlipped}
+          isStateBoundToCurrent={isStateBoundToCurrent}
+          canRevealCurrentAnswer={canRevealCurrentAnswer}
+          showExplanation={showExplanation}
+          autoNextPending={autoNextPending}
+          freshAnswerNonce={freshAnswerNonce}
+          transitionKey={cardTransitionKey}
+          transitionClassName={cardContentFadeClass}
+          transitionStyle={cardSlideStyle}
+          isSwipeClickBlocked={isSwipeClickBlocked}
+          onChangeStudyMode={handleChangeStudyMode}
+          onSelectChapterFilter={handleSelectChapterFilter}
+          onSelectTypeFilter={handleSelectTypeFilter}
+          onSelectOption={handleSelectOption}
+          onSubmitMultiple={handleSubmitMultiple}
+          onSelectMatchingOption={handleSelectMatchingOption}
+          onSubmitMatching={handleSubmitMatching}
+          onChangeFillBlank={(idx, nextVal) => {
+            patchBoundState({
+              selectedKeys: expectedBlanks.map((_, i) =>
+                i === idx ? nextVal : selectedKeys[i] ?? ''
+              ),
+            });
+          }}
+          onSubmitFillBlank={handleSubmitFillBlank}
+          onChangeCaseNote={(val) => patchBoundState({ caseNote: val })}
+          onRevealCaseAnswer={() => patchBoundState({ caseAnswerRevealed: true })}
+          onCaseSelfAssess={handleCaseSelfAssess}
+          onSetFlashcardFlipped={(flipped) =>
+            patchBoundState({ flashcardFlipped: flipped })
+          }
+          onRedoCurrent={handleRedoCurrent}
+          onGoPrev={() => goPrev(false)}
+          onGoNext={() => goNext(false)}
+          onJumpToIndex={jumpToQuestionIndex}
+          onToggleBookmark={onToggleBookmark}
+          onSlayCurrentQuestion={handleSlayCurrentQuestion}
+          onOpenRepairModal={() => setRepairModalOpen(true)}
+          onAskAiCurrent={onAskAiCurrent}
+          onShareQuestionToChat={onShareQuestionToChat}
+          onShareNoteToChat={onShareNoteToChat}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onExitWrongDrill={onExitWrongDrill}
+          onExitCustomSession={onExitCustomSession}
+          onChangeLayoutMode={(mode) => onChangeLayoutMode?.(mode)}
+          onChangeTheme={(nextTheme) => onChangeTheme?.(nextTheme)}
+          onChangeStemFontSize={(size) => onChangeStemFontSize?.(size)}
+          onChangeOptionFontSize={(size) => onChangeOptionFontSize?.(size)}
+          onToggleShuffle={handleToggleShuffleClick}
+          onToggleAutoNext={onToggleAutoNext}
+          onToggleShowComboAnimation={onToggleShowComboAnimation}
+          onToggleShowAffinityToast={onToggleShowAffinityToast}
+          onToggleKaoshibaoShowMascot={() => onToggleKaoshibaoShowMascot?.()}
+          onResetAnswerMarks={handleConfirmResetMarks}
+          onOpenBankManager={() => onOpenBankManager?.()}
+          onOpenStudyChat={() => onOpenStudyChat?.()}
+          onOpenAnnouncementHub={
+            onOpenAnnouncementHub ? () => onOpenAnnouncementHub() : undefined
+          }
+          onStartExam={() => onStartExam?.()}
+          onSelectTab={(tab) => onSelectTab?.(tab)}
+        />
+
+        {activeBank &&
+          aiConfig &&
+          onOpenAiSettings &&
+          onApplySingleRepair &&
+          onCloneBuiltinAndApply &&
+          onOpenBankAudit && (
+            <QuestionRepairModal
+              open={repairModalOpen}
+              question={currentQuestion ?? null}
+              activeBank={activeBank}
+              aiConfig={aiConfig}
+              onClose={() => setRepairModalOpen(false)}
+              onOpenAiSettings={onOpenAiSettings}
+              onApplySingleRepair={onApplySingleRepair}
+              onCloneBuiltinAndApply={onCloneBuiltinAndApply}
+              onOpenBankAudit={onOpenBankAudit}
+            />
+          )}
+      </>
+    );
+  }
 
   return (
     <div className="space-y-4 sm:space-y-6 practice-page-enter">
@@ -1580,15 +3025,27 @@ export function PracticeView({
                 <span className="text-xs sm:text-sm font-semibold text-err-text">
                   错题专项重练（答对累计达标自动移出）
                 </span>
-                {onExitWrongDrill && (
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
-                    onClick={onExitWrongDrill}
-                    className="h-7 px-2.5 text-xs font-medium text-ink-2 bg-surface border border-line hover:bg-subtle rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    data-testid="wrong-drill-reset-round-btn"
+                    title="仅清空本轮重练对错勾选，错题本题目保留"
+                    onClick={handleResetWrongSessionRound}
+                    className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium text-ink-2 bg-surface border border-line hover:bg-subtle rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    退出重练
+                    <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                    重置本轮错题进度
                   </button>
-                )}
+                  {onExitWrongDrill && (
+                    <button
+                      type="button"
+                      onClick={onExitWrongDrill}
+                      className="h-7 px-2.5 text-xs font-medium text-ink-2 bg-surface border border-line hover:bg-subtle rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      退出重练
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <>
@@ -1643,55 +3100,57 @@ export function PracticeView({
                   </button>
                 </div>
 
-                {/* Desktop Inline Type Filter with Smooth Sliding Indicator */}
+                {/* Desktop Inline Multi-Select Type Filter */}
                 <div
-                  ref={typeIndicator.containerRef}
                   role="group"
-                  aria-label="题型筛选"
-                  className="relative hidden lg:inline-flex items-center gap-1 p-1 h-9 bg-subtle rounded-lg"
+                  aria-label="题型多选筛选"
+                  className="hidden lg:inline-flex flex-wrap items-center gap-1 p-1 min-h-9 bg-subtle rounded-lg"
                 >
-                  {typeIndicator.indicator.visible && (
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        width: `${typeIndicator.indicator.width}px`,
-                        transform: `translate3d(${typeIndicator.indicator.left}px, 0, 0)`,
-                        transition: typeIndicator.indicator.animate
-                          ? 'transform 220ms cubic-bezier(0.16, 1, 0.3, 1), width 220ms cubic-bezier(0.16, 1, 0.3, 1)'
-                          : 'none',
-                      }}
-                      className="pointer-events-none absolute left-0 top-1 bottom-1 rounded-md bg-surface shadow-xs z-0 will-change-transform"
-                    />
-                  )}
                   {(
                     [
                       { id: 'all', label: '全部题型' },
                       { id: 'single', label: '单选' },
                       { id: 'multiple', label: '多选' },
+                      { id: 'matching', label: '配伍' },
                       { id: 'fill_blank', label: '填空' },
                       { id: 'term', label: '名词解释' },
                       { id: 'short', label: '简答题' },
                       { id: 'case', label: '综合计算' },
                     ] as const
-                  ).map((t) => (
-                    <button
-                      key={t.id}
-                      ref={typeIndicator.setItemRef(t.id)}
-                      type="button"
-                      onClick={() => handleSelectTypeFilter(t.id)}
-                      className={`relative z-10 h-7 px-2.5 text-xs font-medium rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
-                        typeFilter === t.id
-                          ? `${
-                              typeIndicator.indicator.visible
-                                ? 'text-ink font-semibold'
-                                : 'bg-surface text-ink shadow-xs font-semibold'
-                            }`
-                          : 'text-ink-2 hover:text-ink'
-                      }`}
-                    >
-                      {t.label}
-                    </button>
-                  ))}
+                  )
+                    .filter((t) => {
+                      if (t.id === 'all' || selectedTypes.includes(t.id)) {
+                        return true;
+                      }
+                      return allQuestions.some((q) => q.type === t.id);
+                    })
+                    .map((t) => {
+                      const active =
+                        t.id === 'all'
+                          ? selectedTypes.length === 0
+                          : selectedTypes.includes(t.id);
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => handleSelectTypeFilter(t.id)}
+                          className={`inline-flex items-center gap-1 h-7 px-2.5 text-xs font-medium rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                            active
+                              ? 'bg-brand-soft text-brand-text border border-brand-border/80 shadow-xs font-semibold'
+                              : 'border border-transparent text-ink-2 hover:text-ink hover:bg-surface/60'
+                          }`}
+                        >
+                          {active && t.id !== 'all' && (
+                            <Check
+                              className="w-3 h-3 shrink-0"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>{t.label}</span>
+                        </button>
+                      );
+                    })}
                 </div>
               </>
             )}
@@ -1721,11 +3180,7 @@ export function PracticeView({
               <button
                 ref={modeIndicator.setItemRef('quiz')}
                 type="button"
-                onClick={() => {
-                  clearAutoNextTimer();
-                  patchBoundState({ flashcardFlipped: false });
-                  setStudyMode('quiz');
-                }}
+                onClick={() => handleChangeStudyMode('quiz')}
                 className={`relative z-10 h-7 px-2.5 sm:px-3 text-xs font-medium rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
                   studyMode === 'quiz'
                     ? `${
@@ -1741,11 +3196,7 @@ export function PracticeView({
               <button
                 ref={modeIndicator.setItemRef('recite')}
                 type="button"
-                onClick={() => {
-                  clearAutoNextTimer();
-                  patchBoundState({ flashcardFlipped: false });
-                  setStudyMode('recite');
-                }}
+                onClick={() => handleChangeStudyMode('recite')}
                 className={`relative z-10 h-7 px-2.5 sm:px-3 text-xs font-medium rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
                   studyMode === 'recite'
                     ? `${
@@ -1761,11 +3212,7 @@ export function PracticeView({
               <button
                 ref={modeIndicator.setItemRef('flashcard')}
                 type="button"
-                onClick={() => {
-                  clearAutoNextTimer();
-                  patchBoundState({ flashcardFlipped: false });
-                  setStudyMode('flashcard');
-                }}
+                onClick={() => handleChangeStudyMode('flashcard')}
                 className={`relative z-10 h-7 px-2.5 sm:px-3 text-xs font-medium rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
                   studyMode === 'flashcard'
                     ? `${
@@ -1799,10 +3246,20 @@ export function PracticeView({
           <div className="lg:hidden p-3 bg-surface border border-line rounded-xl space-y-2.5 shadow-sm practice-panel-reveal">
             {!drillWrongOnly && !isCustomSession && (
               <div className="space-y-1.5">
-                <p className="text-[11px] font-medium text-ink-3">按题型筛选</p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] font-medium text-ink-3">
+                    按题型筛选
+                    <span className="ml-1.5 font-normal text-ink-3/80">
+                      可多选
+                    </span>
+                  </p>
+                  <span className="text-[11px] text-ink-3 tabular-nums">
+                    共 {displayedQuestions.length} 题
+                  </span>
+                </div>
                 <div
                   role="group"
-                  aria-label="移动端题型筛选"
+                  aria-label="移动端题型多选筛选"
                   className="flex flex-wrap gap-1.5"
                 >
                   {(
@@ -1810,6 +3267,7 @@ export function PracticeView({
                       { id: 'all', label: '全部题型' },
                       { id: 'single', label: '单选题' },
                       { id: 'multiple', label: '多选题' },
+                      { id: 'matching', label: '配伍题' },
                       { id: 'fill_blank', label: '填空题' },
                       { id: 'term', label: '名词解释' },
                       { id: 'short', label: '简答题' },
@@ -1817,29 +3275,56 @@ export function PracticeView({
                     ] as const
                   )
                     .filter((t) => {
-                      if (t.id === 'all' || t.id === typeFilter) return true;
+                      if (t.id === 'all' || selectedTypes.includes(t.id)) {
+                        return true;
+                      }
                       return allQuestions.some((q) => q.type === t.id);
                     })
-                    .map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => handleSelectTypeFilter(t.id)}
-                        className={`px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
-                          typeFilter === t.id
-                            ? 'bg-brand-soft border-brand-border text-brand-text font-semibold'
-                            : 'bg-elevated border-line text-ink-2 hover:text-ink'
-                        }`}
-                      >
-                        {t.label}
-                      </button>
-                    ))}
+                    .map((t) => {
+                      const active =
+                        t.id === 'all'
+                          ? selectedTypes.length === 0
+                          : selectedTypes.includes(t.id);
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => handleSelectTypeFilter(t.id)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                            active
+                              ? 'bg-brand-soft border-brand-border text-brand-text font-semibold'
+                              : 'bg-elevated border-line text-ink-2 hover:text-ink'
+                          }`}
+                        >
+                          {active && t.id !== 'all' && (
+                            <Check
+                              className="w-3 h-3 shrink-0"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>{t.label}</span>
+                        </button>
+                      );
+                    })}
                 </div>
               </div>
             )}
 
             <div className="space-y-1.5">
-              <p className="text-[11px] font-medium text-ink-3">刷题偏好</p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-medium text-ink-3">刷题偏好</p>
+                {shuffleMode && (
+                  <button
+                    type="button"
+                    onClick={handleReshuffle}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-brand-text hover:underline cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                    <span>重新洗牌</span>
+                  </button>
+                )}
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -2062,6 +3547,33 @@ export function PracticeView({
               答对自动下一题{autoNextOnCorrect ? '：已开' : ''}
             </button>
 
+            {autoNextOnCorrect && onChangeAutoNextDelayMs && (
+              <div
+                role="group"
+                aria-label="自动下一题切换速度"
+                className="inline-flex items-center h-8 p-0.5 rounded-lg bg-subtle border border-line shrink-0"
+              >
+                {AUTO_NEXT_DELAY_PRESETS.map((preset, idx) => {
+                  const active = getAutoNextPresetIndex(autoNextDelayMs) === idx;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => onChangeAutoNextDelayMs(preset.ms)}
+                      title={`答对后 ${preset.ms / 1000} 秒自动切至下一题`}
+                      className={`h-7 px-2 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        active
+                          ? 'bg-surface text-brand-text font-semibold shadow-xs'
+                          : 'text-ink-3 hover:text-ink'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => onToggleShowComboAnimation?.()}
@@ -2146,7 +3658,7 @@ export function PracticeView({
               (confirmingResetMarks ? (
                 <div className="flex items-center gap-2 h-8 px-2.5 bg-err-bg border border-err-border rounded-lg">
                   <span className="text-xs font-medium text-err-text whitespace-nowrap">
-                    清空 {overallStats.practicedCount} 题标记？
+                    仅重置本轮答题标记，错题本与收藏不受影响
                   </span>
                   <button
                     type="button"
@@ -2315,7 +3827,7 @@ export function PracticeView({
                     onExitWrongDrill();
                   } else {
                     setChapterFilter('all');
-                    setTypeFilter('all');
+                    setSelectedTypes([]);
                   }
                 }}
                 className="px-4 py-2 text-sm font-medium text-white bg-brand hover:bg-brand-hover rounded-lg transition-colors cursor-pointer"
@@ -2380,15 +3892,32 @@ export function PracticeView({
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div
+                data-testid="practice-card-actions"
+                className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 sm:gap-2"
+              >
                 {!focusMode && onAskAiCurrent && (
                   <button
                     type="button"
                     onClick={onAskAiCurrent}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-brand-text bg-brand-soft hover:opacity-90 rounded-lg transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 sm:py-1.5 text-xs font-medium text-brand-text bg-brand-soft hover:opacity-90 rounded-lg transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     问AI
+                  </button>
+                )}
+                {!focusMode && onShareQuestionToChat && (
+                  <button
+                    type="button"
+                    onClick={() => onShareQuestionToChat(currentQuestion)}
+                    data-testid="practice-share-chat-btn"
+                    title="把这道题作为讨论卡或同桌抢答卡分享到自习室"
+                    aria-label="分享到自习室"
+                    className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 sm:py-1.5 text-xs font-medium text-ink-2 hover:text-brand-text hover:bg-brand-soft/60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="sm:hidden">分享</span>
+                    <span className="hidden sm:inline">分享到自习室</span>
                   </button>
                 )}
                 {activeBank && aiConfig && !isAiTempSession && (
@@ -2396,9 +3925,9 @@ export function PracticeView({
                     type="button"
                     onClick={() => setRepairModalOpen(true)}
                     title="手动微调或 AI 闪电修题"
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-ink-2 hover:text-ink hover:bg-subtle rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 sm:py-1.5 text-xs font-medium text-ink-2 hover:text-ink hover:bg-subtle rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <Wrench className="w-3.5 h-3.5" aria-hidden="true" />
+                    <Wrench className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     修题
                   </button>
                 )}
@@ -2407,14 +3936,14 @@ export function PracticeView({
                   onClick={() => onToggleBookmark(currentQuestion.id)}
                   aria-pressed={isBookmarked}
                   aria-label={isBookmarked ? '取消收藏本题' : '收藏本题'}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 sm:py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     isBookmarked
                       ? 'text-star-text bg-star-bg'
                       : 'text-ink-2 hover:text-ink hover:bg-subtle'
                   }`}
                 >
                   <Bookmark
-                    className={`w-3.5 h-3.5 ${isBookmarked ? 'fill-current' : ''}`}
+                    className={`w-3.5 h-3.5 shrink-0 ${isBookmarked ? 'fill-current' : ''}`}
                     aria-hidden="true"
                   />
                   {isBookmarked ? '已藏' : '收藏'}
@@ -2424,8 +3953,15 @@ export function PracticeView({
 
             {/* Question Stem */}
             <div className="space-y-2">
-              <h1 className="text-base sm:text-[19px] font-semibold text-ink leading-relaxed whitespace-pre-line">
-                {currentQuestion.order}. {currentQuestion.stem}
+              <h1
+                data-testid="practice-stem-text"
+                style={{
+                  fontSize: 'var(--quiz-stem-size, 17px)',
+                  lineHeight: 1.6,
+                }}
+                className="font-semibold text-ink whitespace-pre-line break-words [text-wrap:normal]"
+              >
+                {currentQuestion.order}. {formatStemForDisplay(currentQuestion.stem, currentQuestion.type)}
               </h1>
               {currentQuestion.type === 'multiple' &&
                 studyMode === 'quiz' &&
@@ -2469,19 +4005,59 @@ export function PracticeView({
                     </div>
 
                     {currentQuestion.options && (
-                      <ul className="space-y-2 text-sm text-ink-2">
-                        {currentQuestion.options.map((opt) => (
-                          <li
-                            key={`${currentQuestion.id}_fc_${opt.key}`}
-                            className="flex items-start gap-2.5 px-3 py-2 rounded-lg bg-surface border border-line-soft"
-                          >
-                            <span className="font-mono font-semibold text-ink-3 shrink-0">
-                              {opt.key}.
-                            </span>
-                            <span>{opt.text}</span>
-                          </li>
-                        ))}
-                      </ul>
+                      <div className="space-y-2">
+                        {isCurrentMatching && (
+                          <p className="text-[11px] font-semibold text-brand-text">
+                            共用备选答案（每个选项可重复选用或不被选用）
+                          </p>
+                        )}
+                        <ul className="space-y-2 text-sm text-ink-2">
+                          {currentQuestion.options.map((opt) => (
+                            <li
+                              key={`${currentQuestion.id}_fc_${opt.key}`}
+                              className="flex items-start gap-2.5 px-3 py-2 rounded-lg bg-surface border border-line-soft"
+                            >
+                              <span className="font-mono font-semibold text-ink-3 shrink-0">
+                                {opt.key}.
+                              </span>
+                              <span
+                                style={{
+                                  fontSize: 'var(--quiz-option-size, 15px)',
+                                  lineHeight: 1.55,
+                                }}
+                                className="break-words"
+                              >
+                                {opt.text}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {isCurrentMatching && matchingSubs.length > 0 && (
+                      <div className="space-y-1.5 pt-1">
+                        <p className="text-[11px] font-semibold text-ink-3">
+                          配伍小题（共 {matchingSubs.length} 题，请先思考每题对应的共用选项）
+                        </p>
+                        <ol className="space-y-1.5 text-ink">
+                          {matchingSubs.map((sq, idx) => (
+                            <li
+                              key={sq.id}
+                              style={{
+                                fontSize: 'var(--quiz-stem-size, 17px)',
+                                lineHeight: 1.6,
+                              }}
+                              className="px-3 py-2 rounded-lg bg-surface border border-line-soft break-words"
+                            >
+                              <span className="font-mono font-semibold text-brand-text mr-1.5">
+                                ({idx + 1})
+                              </span>
+                              {sq.stem}
+                            </li>
+                          ))}
+                        </ol>
+                      </div>
                     )}
 
                     {isCurrentFillBlank && expectedBlanks.length > 0 && (
@@ -2533,6 +4109,32 @@ export function PracticeView({
                       </span>
                     </div>
 
+                    {isCurrentMatching && matchingSubs.length > 0 && (
+                      <div className="space-y-1.5">
+                        {matchingSubs.map((sq, idx) => (
+                          <div
+                            key={sq.id}
+                            className="p-2.5 rounded-lg bg-surface border border-line-soft text-xs space-y-1"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="text-ink">
+                                <span className="font-mono font-semibold text-brand-text mr-1">
+                                  ({idx + 1})
+                                </span>
+                                {sq.stem}
+                              </span>
+                              <span className="font-mono font-bold text-ok-text shrink-0">
+                                答案：{sq.answer}
+                              </span>
+                            </div>
+                            {sq.explanation && (
+                              <p className="text-ink-3">{sq.explanation}</p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
                     {isCurrentFillBlank && expectedBlanks.length > 0 && (
                       <div className="flex flex-wrap gap-1.5">
                         {expectedBlanks.map((accepted, idx) => (
@@ -2579,6 +4181,11 @@ export function PracticeView({
                         bankId={bankId ?? activeBank?.id ?? ''}
                         questionId={currentQuestion.id}
                         variant="flashcardBack"
+                        onShareNoteToChat={
+                          onShareNoteToChat
+                            ? (content) => onShareNoteToChat(currentQuestion, content)
+                            : undefined
+                        }
                       />
                     )}
                   </div>
@@ -2587,7 +4194,7 @@ export function PracticeView({
             ) : (
               <>
             {/* Interactive Options (Single / Multiple Choice) */}
-            {currentQuestion.options && (
+            {!isCurrentMatching && currentQuestion.options && (
               <div
                 key={`${bankId ?? activeBank?.id ?? 'bank'}_${currentQuestion.id}_options`}
                 className="space-y-3"
@@ -2602,8 +4209,8 @@ export function PracticeView({
                   const revealState = canRevealCurrentAnswer;
 
                   let containerClasses =
-                    'border-line bg-surface hover:border-brand hover:bg-elevated text-ink';
-                  let keyBadgeClasses = 'border-line text-ink-2 bg-surface';
+                    'border-line bg-surface hover:border-brand-border hover:bg-elevated text-ink';
+                  let keyBadgeClasses = 'border-line text-ink-2 bg-elevated';
                   let stateLabel: string | null = null;
 
                   if (revealState) {
@@ -2621,11 +4228,11 @@ export function PracticeView({
                       stateLabel = '你的选择（错误）';
                     } else {
                       containerClasses =
-                        'border-line bg-surface text-ink-3 opacity-80';
+                        'border-line bg-surface text-ink-2 opacity-85';
                     }
                   } else if (isSelected) {
                     containerClasses =
-                      'border-brand bg-brand-soft text-ink';
+                      'border-brand-border bg-brand-soft text-ink';
                     keyBadgeClasses = 'border-brand bg-brand text-white';
                   }
 
@@ -2659,7 +4266,14 @@ export function PracticeView({
                         >
                           {opt.key}
                         </span>
-                        <span className="text-[15px] leading-relaxed pt-0.5">
+                        <span
+                          data-testid="practice-option-text"
+                          style={{
+                            fontSize: 'var(--quiz-option-size, 15px)',
+                            lineHeight: 1.55,
+                          }}
+                          className="pt-0.5 break-words"
+                        >
                           {opt.text}
                         </span>
                       </div>
@@ -2698,6 +4312,194 @@ export function PracticeView({
                   )}
               </div>
             )}
+
+            {/* B1 Matching (配伍题) Interactive Workspace */}
+            {isCurrentMatching &&
+              currentQuestion.options &&
+              matchingSubs.length > 0 && (
+                <div
+                  key={`${bankId ?? activeBank?.id ?? 'bank'}_${currentQuestion.id}_matching`}
+                  className="space-y-4"
+                  data-testid="practice-matching-workspace"
+                >
+                  {/* Shared Options Panel */}
+                  <div className="rounded-xl border border-brand-border/60 bg-elevated p-3.5 sm:p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-brand-text">
+                        共用备选答案（B1 配伍题）
+                      </span>
+                      <span className="text-[11px] text-ink-3">
+                        每个选项可被选用一次、多次或不被选用
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {currentQuestion.options.map((opt) => (
+                        <div
+                          key={opt.key}
+                          className="flex items-start gap-2.5 px-3 py-2 rounded-lg bg-surface border border-line-soft text-sm text-ink"
+                        >
+                          <span className="w-6 h-6 rounded-md bg-brand-soft border border-brand-border text-brand-text font-mono text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+                            {opt.key}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 'var(--quiz-option-size, 15px)',
+                              lineHeight: 1.55,
+                            }}
+                            className="pt-0.5 break-words"
+                          >
+                            {opt.text}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Sub-Questions Matching Rows */}
+                  <div className="space-y-3" role="group" aria-label="配伍小题列表">
+                    {matchingSubs.map((sq, subIdx) => {
+                      const picked = (selectedKeys[subIdx] ?? '').trim().toUpperCase();
+                      const expectedKey = sq.answer.trim().toUpperCase();
+                      const reveal = canRevealCurrentAnswer;
+                      const isSubCorrect =
+                        matchingGrade?.perSub[subIdx] ??
+                        (Boolean(expectedKey) && picked === expectedKey);
+
+                      const rowClass = reveal
+                        ? studyMode === 'recite'
+                          ? 'border-ok-border/70 bg-ok-bg/35'
+                          : isSubCorrect
+                          ? 'border-ok-border bg-ok-bg/50'
+                          : 'border-err-border bg-err-bg/50'
+                        : picked
+                        ? 'border-brand-border bg-surface'
+                        : 'border-line bg-surface';
+
+                      return (
+                        <div
+                          key={sq.id}
+                          data-testid={`matching-sub-${subIdx}`}
+                          className={`rounded-xl border p-3.5 sm:p-4 space-y-2.5 transition-colors ${rowClass}`}
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <p
+                              style={{
+                                fontSize: 'var(--quiz-stem-size, 17px)',
+                                lineHeight: 1.6,
+                              }}
+                              className="font-medium text-ink flex-1 min-w-0 break-words"
+                            >
+                              <span className="font-mono font-bold text-brand-text mr-1.5">
+                                ({subIdx + 1})
+                              </span>
+                              {sq.stem}
+                            </p>
+                            {reveal && (
+                              <span
+                                className={`inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                                  studyMode === 'recite' || isSubCorrect
+                                    ? 'text-ok-text'
+                                    : 'text-err-text'
+                                }`}
+                              >
+                                {studyMode === 'recite' ? (
+                                  <>正确答案：{expectedKey}</>
+                                ) : isSubCorrect ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                                    正确（{expectedKey}）
+                                  </>
+                                ) : (
+                                  <>
+                                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                                    错选 {picked || '未选'} · 正解 {expectedKey}
+                                  </>
+                                )}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            {currentQuestion.options!.map((opt) => {
+                              const isOptSelected = picked === opt.key;
+                              const isOptAnswer = expectedKey === opt.key;
+                              let btnClass =
+                                'border-line bg-elevated text-ink-2 hover:border-brand hover:text-ink';
+                              if (reveal) {
+                                if (isOptAnswer) {
+                                  btnClass =
+                                    'border-ok-solid bg-ok-solid text-white font-bold';
+                                } else if (isOptSelected && !isOptAnswer) {
+                                  btnClass =
+                                    'border-err-solid bg-err-solid text-white font-bold';
+                                } else {
+                                  btnClass =
+                                    'border-line bg-surface text-ink-3 opacity-60';
+                                }
+                              } else if (isOptSelected) {
+                                btnClass =
+                                  'border-brand bg-brand text-white font-bold shadow-xs';
+                              }
+
+                              return (
+                                <button
+                                  key={opt.key}
+                                  type="button"
+                                  disabled={reveal}
+                                  aria-pressed={isOptSelected}
+                                  data-testid={`matching-sub-${subIdx}-opt-${opt.key}`}
+                                  onClick={() =>
+                                    handleSelectMatchingOption(subIdx, opt.key)
+                                  }
+                                  className={`min-w-[42px] h-9 px-3 rounded-lg border font-mono text-xs sm:text-sm transition-colors ${
+                                    reveal ? 'cursor-default' : 'cursor-pointer'
+                                  } ${btnClass}`}
+                                >
+                                  {opt.key}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {reveal && sq.explanation && (
+                            <p className="text-xs text-ink-2 pt-1 border-t border-line-soft leading-relaxed">
+                              <span className="font-semibold text-ink">
+                                小题解析：
+                              </span>
+                              {sq.explanation}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {studyMode === 'quiz' && !submitted && (() => {
+                    const answeredSubCount = matchingSubs.filter((_, idx) =>
+                      Boolean((selectedKeys[idx] ?? '').trim())
+                    ).length;
+                    const allPicked = answeredSubCount === matchingSubs.length;
+                    return (
+                      <div className="pt-1 flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          disabled={!allPicked}
+                          data-testid="matching-submit-btn"
+                          onClick={handleSubmitMatching}
+                          className="px-5 py-2.5 text-sm font-medium text-white bg-brand hover:bg-brand-hover disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer"
+                        >
+                          提交配伍题答案（已选 {answeredSubCount}/{matchingSubs.length} 小题）
+                        </button>
+                        {!allPicked && (
+                          <span className="text-xs text-ink-3">
+                            请为每道小题选择对应的共用备选答案
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
 
             {/* Fill-in-the-Blank Interactive Workspace */}
             {isCurrentFillBlank && expectedBlanks.length > 0 && (
@@ -2997,6 +4799,11 @@ export function PracticeView({
                     bankId={bankId ?? activeBank?.id ?? ''}
                     questionId={currentQuestion.id}
                     variant="practice"
+                    onShareNoteToChat={
+                      onShareNoteToChat
+                        ? (content) => onShareNoteToChat(currentQuestion, content)
+                        : undefined
+                    }
                   />
                 )}
               </section>
@@ -3069,6 +4876,7 @@ export function PracticeView({
                 practicedCount={overallStats.practicedCount}
                 drillWrongOnly={drillWrongOnly}
                 liveAiComment={liveAiComment}
+                liveAiCommentDisabledByPublicPool={aiConfig?.provider === 'site_free'}
                 onToggleLiveAiComment={onToggleLiveAiComment}
                 onDrawFortune={onDrawFortune}
                 onAskAiMnemonic={onAskAiMnemonic}
@@ -3184,14 +4992,16 @@ export function PracticeView({
                     let statusText = '未作答';
                     let symbol = '';
 
-                    if (prog?.inWrongBook) {
-                      cellClasses = 'bg-err-bg border-err-border text-err-text';
-                      statusText = '错题';
-                      symbol = '✕';
-                    } else if (prog && prog.attempts > 0 && prog.lastCorrect) {
-                      cellClasses = 'bg-ok-bg border-ok-border text-ok-text';
-                      statusText = '已答对';
-                      symbol = '✓';
+                    if (prog && prog.attempts > 0) {
+                      if (!prog.lastCorrect || prog.inWrongBook) {
+                        cellClasses = 'bg-err-bg border-err-border text-err-text';
+                        statusText = '错题';
+                        symbol = '✕';
+                      } else {
+                        cellClasses = 'bg-ok-bg border-ok-border text-ok-text';
+                        statusText = '已答对';
+                        symbol = '✓';
+                      }
                     }
 
                     if (isCurrent) {

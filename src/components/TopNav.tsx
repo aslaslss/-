@@ -1,4 +1,4 @@
-import { ChevronDown, Layers } from 'lucide-react';
+import { ChevronDown, Layers, Megaphone, MessageCircle } from 'lucide-react';
 import type { ActiveTab } from '../types/quiz';
 import { ExamCountdownWidget } from './ExamCountdownWidget';
 
@@ -17,6 +17,11 @@ interface TopNavProps {
   onSelectTab: (tab: ActiveTab) => void;
   onStartExam: () => void;
   onOpenBankManager: () => void;
+  onOpenStudyChat?: () => void;
+  hasStudyChatUnread?: boolean;
+  siteOnlineCount?: number;
+  onOpenAnnouncementHub?: () => void;
+  hasUnreadAnnouncements?: boolean;
 }
 
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string }> = [
@@ -41,11 +46,16 @@ export function TopNav({
   onSelectTab,
   onStartExam,
   onOpenBankManager,
+  onOpenStudyChat,
+  hasStudyChatUnread = false,
+  siteOnlineCount,
+  onOpenAnnouncementHub,
+  hasUnreadAnnouncements = false,
 }: TopNavProps) {
   return (
     <header className="relative bg-surface border-b border-line transition-colors">
       <div className="max-w-[1280px] mx-auto px-3.5 sm:px-6 lg:px-8 h-12 sm:h-15 flex items-center justify-between gap-2 sm:gap-5">
-        {/* Zone 1: Brand wordmark + compact current-bank switcher capsule */}
+        {/* Zone 1: Brand wordmark + desktop-only prominent current-bank switcher capsule */}
         <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
           <button
             type="button"
@@ -57,21 +67,22 @@ export function TopNav({
 
           <button
             type="button"
+            data-testid="desktop-bank-switcher-btn"
             onClick={onOpenBankManager}
             title={`切换或管理题库（当前：${activeBankName}，共 ${activeBankCount} 题）`}
             aria-label={`当前题库：${activeBankName}，共 ${activeBankCount} 题，点击切换或管理`}
-            className="inline-flex items-center gap-1 sm:gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 max-w-[132px] sm:max-w-[196px] rounded-full bg-elevated hover:bg-brand-soft border border-line hover:border-brand-border text-[11px] sm:text-xs font-medium text-ink-2 hover:text-brand-text transition-colors cursor-pointer min-w-0"
+            className="hidden md:inline-flex items-center gap-1.5 h-8 px-3 max-w-[220px] lg:max-w-[260px] rounded-full bg-brand-soft border border-brand-border text-brand-text hover:bg-brand/15 text-xs font-semibold transition-colors cursor-pointer overflow-hidden min-w-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
           >
             <Layers
-              className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-brand-text shrink-0"
+              className="w-3.5 h-3.5 text-brand-text shrink-0"
               aria-hidden="true"
             />
-            <span className="truncate">{activeBankName}</span>
-            <span className="text-[10px] sm:text-[11px] text-ink-3 font-mono tabular-nums shrink-0">
+            <span className="truncate min-w-0">{activeBankName}</span>
+            <span className="text-[11px] text-brand-text/80 font-mono font-medium tabular-nums shrink-0 whitespace-nowrap">
               {activeBankCount}题
             </span>
             <ChevronDown
-              className="w-3 h-3 text-ink-3 shrink-0"
+              className="w-3.5 h-3.5 text-brand-text/80 shrink-0"
               aria-hidden="true"
             />
           </button>
@@ -121,6 +132,75 @@ export function TopNav({
             practicedCount={practicedCount}
             onSaveExamSchedule={onSaveExamSchedule}
           />
+          {onOpenAnnouncementHub && (
+            <button
+              type="button"
+              onClick={onOpenAnnouncementHub}
+              data-testid="top-nav-hub-btn"
+              title={
+                hasUnreadAnnouncements
+                  ? '公告与共享仓库（有未读新公告）'
+                  : '公告与共享仓库'
+              }
+              aria-label={
+                hasUnreadAnnouncements
+                  ? '公告与共享仓库（有未读新公告）'
+                  : '打开公告与共享仓库'
+              }
+              className="relative inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 text-ink-2 hover:text-brand-text bg-elevated hover:bg-brand-soft border border-line hover:border-brand-border rounded-lg transition-colors shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+            >
+              <Megaphone className="w-4 h-4 shrink-0" strokeWidth={1.85} aria-hidden="true" />
+              {hasUnreadAnnouncements && (
+                <span
+                  aria-hidden="true"
+                  data-testid="top-nav-hub-unread"
+                  className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-surface"
+                />
+              )}
+            </button>
+          )}
+          {onOpenStudyChat && (
+            <button
+              type="button"
+              onClick={onOpenStudyChat}
+              data-testid="top-nav-study-chat-btn"
+              title={
+                typeof siteOnlineCount === 'number' && siteOnlineCount > 0
+                  ? `当前全站 ${siteOnlineCount} 人在线刷题，点击进入自习室`
+                  : '打开线上实时自习聊天室（免代理直连）'
+              }
+              aria-label={
+                typeof siteOnlineCount === 'number' && siteOnlineCount > 0
+                  ? `自习室，当前全站 ${siteOnlineCount} 人在线${hasStudyChatUnread ? '，有新消息' : ''}`
+                  : hasStudyChatUnread
+                  ? '自习室（有新消息）'
+                  : '打开线上自习室'
+              }
+              className="relative inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm font-medium text-ink bg-elevated hover:bg-brand-soft border border-line hover:border-brand-border hover:text-brand-text rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+            >
+              <MessageCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-brand-text shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">自习室</span>
+              {typeof siteOnlineCount === 'number' && siteOnlineCount > 0 && (
+                <span
+                  data-testid="top-nav-site-online-count"
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold tabular-nums text-emerald-600 dark:text-emerald-400"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
+                  />
+                  {siteOnlineCount}
+                </span>
+              )}
+              {hasStudyChatUnread && (
+                <span
+                  aria-hidden="true"
+                  data-testid="top-nav-study-chat-unread"
+                  className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-surface"
+                />
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={onStartExam}
@@ -168,6 +248,39 @@ export function TopNav({
           );
         })}
       </nav>
+
+      {/* Mobile-only prominent current-bank switcher bar (< md) */}
+      <div className="md:hidden px-3.5 py-2 bg-canvas/70 border-t border-line-soft">
+        <button
+          type="button"
+          data-testid="mobile-bank-switcher-bar"
+          onClick={onOpenBankManager}
+          title={`切换或管理题库（当前：${activeBankName}，共 ${activeBankCount} 题）`}
+          aria-label={`当前题库：${activeBankName}，共 ${activeBankCount} 题，点击切换或管理题库`}
+          className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-surface border border-line hover:border-brand-border hover:bg-elevated shadow-xs transition-colors cursor-pointer text-left min-w-0 overflow-hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+        >
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <span className="w-7 h-7 rounded-lg bg-elevated border border-line flex items-center justify-center shrink-0">
+              <Layers
+                className="w-3.5 h-3.5 text-brand-text"
+                aria-hidden="true"
+              />
+            </span>
+            <div className="flex items-baseline gap-1.5 min-w-0 flex-1">
+              <span className="text-[13px] font-bold text-ink truncate min-w-0">
+                {activeBankName}
+              </span>
+              <span className="text-[11px] font-mono text-ink-3 tabular-nums shrink-0 whitespace-nowrap">
+                共 {activeBankCount} 题
+              </span>
+            </div>
+          </div>
+          <span className="inline-flex items-center gap-0.5 h-7 px-2.5 rounded-full bg-brand-soft border border-brand-border text-[11px] font-semibold text-brand-text whitespace-nowrap shrink-0">
+            切换题库
+            <ChevronDown className="w-3 h-3 shrink-0" aria-hidden="true" />
+          </span>
+        </button>
+      </div>
     </header>
   );
 }

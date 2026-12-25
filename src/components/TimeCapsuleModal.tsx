@@ -31,6 +31,7 @@ import {
   type InspectedCapsuleBackup,
 } from '../utils/timeCapsuleBackup';
 import { formatModelBytes } from '../utils/modelDb';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 interface TimeCapsuleModalProps {
   open: boolean;
@@ -43,6 +44,7 @@ export function TimeCapsuleModal({
   onClose,
   onMergedBanksAndNotes,
 }: TimeCapsuleModalProps) {
+  useBodyScrollLock(open);
   const { lastBackupAt, isOverdue } = useTimeCapsuleStatus();
   const [includeApiKeys, setIncludeApiKeys] = useState(false);
   const [exportBusy, setExportBusy] = useState<'json' | 'zip' | null>(null);
@@ -225,7 +227,7 @@ export function TimeCapsuleModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/55 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[65] flex items-center justify-center p-3 sm:p-5 bg-black/55 backdrop-blur-[2px] touch-none"
       role="dialog"
       aria-modal="true"
       aria-label="全站时光胶囊备份与恢复中心"
@@ -238,7 +240,7 @@ export function TimeCapsuleModal({
         className="w-full max-w-2xl max-h-[90dvh] bg-surface border border-line rounded-2xl shadow-2xl flex flex-col overflow-hidden text-ink"
       >
         {/* Header */}
-        <header className="px-4 sm:px-6 py-4 border-b border-line flex items-center justify-between gap-3 bg-surface shrink-0">
+        <header className="px-4 sm:px-6 py-4 border-b border-line flex items-center justify-between gap-3 bg-surface shrink-0 touch-none">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-brand-soft border border-brand-border flex items-center justify-center shrink-0">
               <Package className="w-4 h-4 text-brand-text" aria-hidden="true" />
@@ -266,7 +268,7 @@ export function TimeCapsuleModal({
         </header>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-5">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-4 sm:px-6 py-4 space-y-5">
           {feedback && (
             <div
               className={`px-3.5 py-2.5 rounded-xl border text-xs leading-relaxed flex items-start justify-between gap-2 ${
@@ -295,7 +297,7 @@ export function TimeCapsuleModal({
                 一键打包当前全站学习数据
               </h3>
               <p className="text-xs text-ink-3 leading-relaxed">
-                完整收录全部自定义题库、各库做题进度与错题本、题目防坑笔记、学伴角色（含多开场白）/亲密度/回忆录、酒馆玩家人设与世界书、自由闲聊记录、动作工坊脚本、Live2D 库及个性化偏好。
+                完整收录全部自定义题库、各库做题进度与错题本、题目防坑笔记、学伴角色（含多开场白）/亲密度/回忆录、角色扮演人设与世界书、自由闲聊记录、动作工坊脚本、Live2D 库及个性化偏好。
               </p>
             </div>
 
@@ -453,7 +455,7 @@ export function TimeCapsuleModal({
                     </div>
                   </div>
                   <div className="p-2.5 rounded-lg bg-elevated border border-line-soft">
-                    <div className="text-ink-3">酒馆设定与闲聊</div>
+                    <div className="text-ink-3">角色扮演设定与闲聊</div>
                     <div className="font-semibold text-ink mt-0.5 tabular-nums">
                       {(inspected.capsule.meta.lorebookCount ?? 0)} 词条 ·{' '}
                       {(inspected.capsule.meta.casualChatThreads ?? 0)} 闲聊流

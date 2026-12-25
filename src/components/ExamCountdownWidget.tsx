@@ -7,6 +7,7 @@ import {
   RotateCcw,
   X,
 } from 'lucide-react';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 interface ExamCountdownWidgetProps {
   examDate: string;
@@ -125,7 +126,26 @@ export function ExamCountdownWidget({
   const [viewMonth, setViewMonth] = useState(() => parseIsoYearMonth(examDate));
   const containerRef = useRef<HTMLDivElement | null>(null);
 
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mql = window.matchMedia('(max-width: 639px)');
+    const sync = () => setIsMobile(mql.matches);
+    sync();
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', sync);
+      return () => mql.removeEventListener('change', sync);
+    }
+    window.addEventListener('resize', sync);
+    return () => window.removeEventListener('resize', sync);
+  }, []);
+
   const todayIso = getLocalTodayIso();
+
+  useBodyScrollLock(open && isMobile);
 
   useEffect(() => {
     if (!open) return;
@@ -281,7 +301,7 @@ export function ExamCountdownWidget({
               e.stopPropagation();
               setOpen(false);
             }}
-            className="sm:hidden fixed inset-0 z-[75] bg-black/30 backdrop-blur-[1px]"
+            className="sm:hidden fixed inset-0 z-[75] bg-black/30 backdrop-blur-[1px] touch-none"
           />
 
           <div
@@ -289,7 +309,7 @@ export function ExamCountdownWidget({
             aria-label="考试倒计时与每日复习计划设置"
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
-            className="fixed inset-x-3 top-14 mx-auto w-[min(352px,calc(100vw-24px))] sm:absolute sm:inset-x-auto sm:right-0 sm:top-[calc(100%+8px)] sm:w-[344px] max-h-[calc(100dvh-72px)] overflow-y-auto z-[80] bg-surface border border-line rounded-2xl shadow-2xl p-3.5 sm:p-4 space-y-3"
+            className="fixed inset-x-3 top-14 mx-auto w-[min(352px,calc(100vw-24px))] sm:absolute sm:inset-x-auto sm:right-0 sm:top-[calc(100%+8px)] sm:w-[344px] max-h-[calc(100dvh-72px)] overflow-y-auto overscroll-y-contain z-[80] bg-surface border border-line rounded-2xl shadow-2xl p-3.5 sm:p-4 space-y-3"
           >
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-line-soft">
               <div className="flex items-center gap-1.5 min-w-0">

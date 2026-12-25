@@ -73,7 +73,7 @@ export const AUTO_WEAR_SCENARIOS_META: readonly AutoWearScenarioMeta[] = [
     emoji: '🎧',
     label: '自由闲聊',
     shortLabel: '闲聊',
-    description: '打开酒馆自由闲聊时自动戴上头戴耳机',
+    description: '打开角色扮演自由闲聊时自动戴上头戴耳机',
   },
 ] as const;
 
@@ -262,7 +262,7 @@ export const PAPER_DOLL_PROPS_CATALOG: readonly PaperDollPropMeta[] = [
     name: '专注头戴耳机',
     shortName: '耳机',
     unlockLevel: 3,
-    contextHint: '开启酒馆「自由闲聊」模式时自动戴上耳机陪伴',
+    contextHint: '开启角色扮演「自由闲聊」模式时自动戴上耳机陪伴',
     defaultPlacementNormal: { xPct: 50, yPct: 21, scale: 1.02, rotationDeg: 0 },
     defaultPlacementChibi: { xPct: 50, yPct: 29, scale: 1.18, rotationDeg: 0 },
   },

@@ -6,12 +6,14 @@ import {
   Flame,
   Heart,
   RotateCcw,
+  Share2,
   Shield,
   Sparkles,
   Swords,
   Trophy,
   X,
 } from 'lucide-react';
+import type { BattleReportPayload } from '../utils/chatRoomClient';
 import type {
   ActivePracticeContext,
   Question,
@@ -66,6 +68,7 @@ interface RoguelikeTowerGameProps {
     isGameFever: boolean;
     isStrictWarning: boolean;
   }) => void;
+  onShareBattleReport?: (report: BattleReportPayload) => void;
   onExit: () => void;
 }
 
@@ -222,6 +225,7 @@ export function RoguelikeTowerGame({
   onRecordQuestionAttempt,
   onCompleteRun,
   onLiveContextChange,
+  onShareBattleReport,
   onExit,
 }: RoguelikeTowerGameProps) {
   const objectivePool = useMemo(
@@ -836,6 +840,26 @@ export function RoguelikeTowerGame({
         </div>
 
         <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          {onShareBattleReport && (
+            <button
+              type="button"
+              onClick={() =>
+                onShareBattleReport({
+                  sourceKind: 'tower',
+                  title: '命运肉鸽冲塔',
+                  scoreLabel: `第 ${clearedFloors} 层`,
+                  accuracy: clearedFloors > 0 ? Math.min(100, Math.round((clearedFloors / (clearedFloors + 3)) * 100)) : 0,
+                  detailLabel: `亲密度 +${bonusExp} EXP${isNewRecord ? ' · 新纪录' : ''}`,
+                  streak: streak,
+                  rankBadge: isNewRecord ? '刷新纪录' : clearedFloors >= 15 ? '冲塔狂魔' : undefined,
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium text-brand-text bg-brand-soft border border-brand-border hover:opacity-90 rounded-lg cursor-pointer"
+            >
+              <Share2 className="w-4 h-4" aria-hidden="true" />
+              晒到自习室
+            </button>
+          )}
           <button
             type="button"
             onClick={startRun}

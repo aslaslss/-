@@ -2,7 +2,8 @@ import type { AiProviderConfig } from '../types/quiz';
 import {
   MISSING_GEMINI_KEY_ERROR,
   callGeminiGenerateContent,
-  resolveEffectiveGeminiModel,
+  isGeminiProviderMode,
+  resolveGeminiExecutionConfig,
   streamGeminiGenerateContent,
 } from './geminiClient';
 import {
@@ -241,6 +242,11 @@ export function sanitizeAiPromptOutput(raw: string): string {
 }
 
 export function formatActiveAiModelLabel(aiConfig: AiProviderConfig): string {
+  if (aiConfig.provider === 'site_free') {
+    return aiConfig.siteFreeModel === 'gemini-3.1-flash-lite'
+      ? '免Key公共池 · Gemini 3.1 Flash Lite'
+      : '免Key公共池 · Gemini 3.5 Flash Lite';
+  }
   if (aiConfig.provider === 'custom') {
     const m = aiConfig.customModel.trim();
     return m ? `自定义 · ${m}` : '自定义渠道（未填模型）';
@@ -262,6 +268,9 @@ export function formatActiveAiModelLabel(aiConfig: AiProviderConfig): string {
 export function isAiConfigReadyForPromptHelper(
   aiConfig: AiProviderConfig
 ): { ok: boolean; reason?: string } {
+  if (aiConfig.provider === 'site_free') {
+    return { ok: true };
+  }
   if (aiConfig.provider === 'custom') {
     if (
       !aiConfig.customBaseUrl.trim() ||
@@ -332,7 +341,8 @@ export async function streamPromptRewrite(params: {
   }
 
   try {
-    if (aiConfig.provider === 'builtin') {
+    if (isGeminiProviderMode(aiConfig.provider)) {
+      const execCfg = resolveGeminiExecutionConfig(aiConfig);
       const { systemInstruction, userPrompt } = buildPromptRewritePrompts({
         scene,
         currentPrompt,
@@ -341,9 +351,10 @@ export async function streamPromptRewrite(params: {
       });
       let rawAccumulated = '';
       await streamGeminiGenerateContent({
-        apiKey: (aiConfig.geminiApiKey ?? '').trim(),
-        model: resolveEffectiveGeminiModel(aiConfig),
-        preferProxy: aiConfig.geminiUseProxy !== false,
+        apiKey: execCfg.apiKey,
+        model: execCfg.model,
+        preferProxy: execCfg.preferProxy,
+        useSiteFree: execCfg.useSiteFree,
         systemInstruction,
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
         generationConfig: { temperature: 0.6, maxOutputTokens: 1600 },
@@ -494,16 +505,18 @@ export async function generateDualAppearancePrompts(params: {
   }
 
   try {
-    if (aiConfig.provider === 'builtin') {
+    if (isGeminiProviderMode(aiConfig.provider)) {
+      const execCfg = resolveGeminiExecutionConfig(aiConfig);
       const { systemInstruction, userPrompt } = buildAppearanceDnaPrompts({
         name,
         title,
         systemPrompt,
       });
       const { text } = await callGeminiGenerateContent({
-        apiKey: (aiConfig.geminiApiKey ?? '').trim(),
-        model: resolveEffectiveGeminiModel(aiConfig),
-        preferProxy: aiConfig.geminiUseProxy !== false,
+        apiKey: execCfg.apiKey,
+        model: execCfg.model,
+        preferProxy: execCfg.preferProxy,
+        useSiteFree: execCfg.useSiteFree,
         systemInstruction,
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
         generationConfig: {

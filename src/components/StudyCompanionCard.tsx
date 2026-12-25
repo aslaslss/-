@@ -39,6 +39,7 @@ interface StudyCompanionCardProps {
   practicedCount: number;
   drillWrongOnly?: boolean;
   liveAiComment: boolean;
+  liveAiCommentDisabledByPublicPool?: boolean;
   onToggleLiveAiComment: () => void;
   onDrawFortune: () => void;
   onAskAiMnemonic: () => void;
@@ -194,16 +195,30 @@ export function StudyCompanionCard({
   practicedCount,
   drillWrongOnly = false,
   liveAiComment,
+  liveAiCommentDisabledByPublicPool = false,
   onToggleLiveAiComment,
   onDrawFortune,
   onAskAiMnemonic,
   onOpenCharacterManager,
 }: StudyCompanionCardProps) {
   const [imgError, setImgError] = useState(false);
+  const [publicPoolHint, setPublicPoolHint] = useState(false);
 
   useEffect(() => {
     setImgError(false);
   }, [character.avatarUrl]);
+
+  useEffect(() => {
+    if (!liveAiCommentDisabledByPublicPool) {
+      setPublicPoolHint(false);
+    }
+  }, [liveAiCommentDisabledByPublicPool]);
+
+  useEffect(() => {
+    if (!publicPoolHint) return;
+    const t = window.setTimeout(() => setPublicPoolHint(false), 3800);
+    return () => window.clearTimeout(t);
+  }, [publicPoolHint]);
 
   const activeNickname = levelInfo.nicknameUnlocked ? bond.nickname.trim() : '';
   const quote = buildCompanionQuote({
@@ -340,39 +355,61 @@ export function StudyCompanionCard({
       )}
 
       {/* Compact Real-Time AI Commentary Toggle */}
-      <div className="pt-2.5 border-t border-line-soft flex items-center justify-between gap-2.5">
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-ink">
-            <MessageSquareText
-              className="w-3.5 h-3.5 text-brand-text shrink-0"
-              aria-hidden="true"
-            />
-            <span>做题实时点评</span>
+      <div className="pt-2.5 border-t border-line-soft space-y-1.5">
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-ink">
+              <MessageSquareText
+                className="w-3.5 h-3.5 text-brand-text shrink-0"
+                aria-hidden="true"
+              />
+              <span>做题实时点评</span>
+            </div>
+            <p className="text-[10.5px] text-ink-3 leading-snug mt-0.5">
+              {liveAiCommentDisabledByPublicPool
+                ? '免Key公共池暂不支持 · 切至「Gemini Key」或自定义渠道可用'
+                : liveAiComment
+                ? '答题后自动弹出 AI 气泡 · 推荐 Flash Lite 等轻量模型'
+                : '默认关闭省额度 · 推荐搭配轻量模型开启'}
+            </p>
           </div>
-          <p className="text-[10.5px] text-ink-3 leading-snug mt-0.5">
-            {liveAiComment
-              ? '答题后自动弹出 AI 气泡 · 推荐 Flash Lite 等轻量模型'
-              : '默认关闭省额度 · 推荐搭配轻量模型开启'}
-          </p>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={liveAiComment}
-          aria-label="开关做题实时 AI 点评"
-          onClick={onToggleLiveAiComment}
-          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
-            liveAiComment
-              ? 'bg-brand border-brand'
-              : 'bg-subtle border-line'
-          }`}
-        >
-          <span
-            className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
-              liveAiComment ? 'translate-x-4' : 'translate-x-0.5'
+          <button
+            type="button"
+            role="switch"
+            aria-checked={liveAiCommentDisabledByPublicPool ? false : liveAiComment}
+            aria-label="开关做题实时 AI 点评"
+            onClick={() => {
+              if (liveAiCommentDisabledByPublicPool) {
+                setPublicPoolHint(true);
+                return;
+              }
+              onToggleLiveAiComment();
+            }}
+            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+              liveAiCommentDisabledByPublicPool
+                ? 'bg-subtle border-line opacity-55'
+                : liveAiComment
+                ? 'bg-brand border-brand'
+                : 'bg-subtle border-line'
             }`}
-          />
-        </button>
+          >
+            <span
+              className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                !liveAiCommentDisabledByPublicPool && liveAiComment
+                  ? 'translate-x-4'
+                  : 'translate-x-0.5'
+              }`}
+            />
+          </button>
+        </div>
+        {publicPoolHint && (
+          <p
+            role="status"
+            className="text-[10.5px] leading-snug px-2 py-1.5 rounded-lg bg-elevated border border-line text-ink-2"
+          >
+            为保障免Key公共池每日额度，实时点评仅在使用「Gemini Key」或「自定义渠道」时可用
+          </p>
+        )}
       </div>
 
       {/* Daily Fortune Stick Strip */}

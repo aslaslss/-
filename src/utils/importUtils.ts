@@ -3,6 +3,7 @@ import JSZip from 'jszip';
 import type {
   ChapterInfo,
   ImageAttachment,
+  MatchingSubQuestion,
   ParsedDraftQuestion,
   Question,
   QuestionBank,
@@ -13,6 +14,7 @@ import type {
 const VALID_TYPES: QuestionType[] = [
   'single',
   'multiple',
+  'matching',
   'fill_blank',
   'term',
   'short',
@@ -37,6 +39,16 @@ export const TYPE_ALIASES: Record<string, QuestionType> = {
   多选: 'multiple',
   多选题: 'multiple',
   多项选择题: 'multiple',
+  matching: 'matching',
+  match: 'matching',
+  b1: 'matching',
+  b1型: 'matching',
+  b1型题: 'matching',
+  配伍: 'matching',
+  配伍题: 'matching',
+  配伍选择题: 'matching',
+  共用备选答案: 'matching',
+  共用备选答案题: 'matching',
   fill_blank: 'fill_blank',
   fillblank: 'fill_blank',
   fill: 'fill_blank',
@@ -982,7 +994,7 @@ export function bindAnswerKeysToDrafts(
 export function splitTextIntoChunks(text: string, maxChars = 2200): string[] {
   const normalized = cleanImportedText(text);
   if (!normalized) return [];
-  const safeMaxChars = Math.max(1600, maxChars);
+  const safeMaxChars = Math.max(800, maxChars);
   if (normalized.length <= safeMaxChars) return [normalized];
 
   const lines = normalized.split('\n');
@@ -1201,19 +1213,83 @@ export function formatFillBlankSummary(answers: string[][]): string {
     .join('；');
 }
 
+export function normalizeMatchingSubQuestionsRaw(
+  rawSubQuestions: unknown,
+  options: QuestionOption[],
+  fallbackAnswers?: string[]
+): MatchingSubQuestion[] {
+  if (!Array.isArray(rawSubQuestions)) return [];
+  const validKeys = new Set(options.map((o) => o.key.trim().toUpperCase()));
+  const result: MatchingSubQuestion[] = [];
+  rawSubQuestions.forEach((item, idx) => {
+    if (!item || typeof item !== 'object') return;
+    const rec = item as Record<string, unknown>;
+    const stemRaw =
+      typeof rec.stem === 'string'
+        ? rec.stem.trim()
+        : typeof rec.question === 'string'
+        ? rec.question.trim()
+        : '';
+    const stem = stemRaw
+      .replace(/^[（(]?\d{1,3}[)）.、．]\s*/, '')
+      .trim() || stemRaw;
+    if (!stem) return;
+    const rawAns =
+      typeof rec.answer === 'string'
+        ? rec.answer.trim()
+        : Array.isArray(rec.correctAnswers) && typeof rec.correctAnswers[0] === 'string'
+        ? rec.correctAnswers[0].trim()
+        : fallbackAnswers?.[idx] ?? '';
+    const letterMatch = rawAns.toUpperCase().match(/[A-Z]/);
+    const letter = letterMatch ? letterMatch[0] : '';
+    const answer =
+      letter && (validKeys.size === 0 || validKeys.has(letter))
+        ? letter
+        : letter;
+    const explanation =
+      typeof rec.explanation === 'string' && rec.explanation.trim()
+        ? rec.explanation.trim()
+        : undefined;
+    const id =
+      typeof rec.id === 'string' && rec.id.trim()
+        ? rec.id.trim()
+        : `sub-${idx + 1}`;
+    result.push({
+      id,
+      stem,
+      answer,
+      ...(explanation ? { explanation } : {}),
+    });
+  });
+  return result;
+}
+
+export function formatMatchingAnswerSummary(
+  subQuestions: MatchingSubQuestion[]
+): string {
+  if (!Array.isArray(subQuestions) || subQuestions.length === 0) return '';
+  return subQuestions
+    .map((sq, idx) => `${idx + 1}.${sq.answer || '?'}`)
+    .join('  ');
+}
+
 export function normalizeType(
   rawType: unknown,
   options: QuestionOption[],
   correctAnswers: string[],
-  hasFillAnswers = false
+  hasFillAnswers = false,
+  hasSubQuestions = false
 ): QuestionType {
   if (typeof rawType === 'string') {
-    const key = rawType.trim().toLowerCase();
+    const key = rawType.replace(/[\s（）()]/g, '').trim().toLowerCase();
     if (TYPE_ALIASES[key]) {
       const mapped = TYPE_ALIASES[key];
       if (mapped === 'single' && correctAnswers.length > 1) return 'multiple';
       return mapped;
     }
+  }
+  if (hasSubQuestions && options.length >= 2) {
+    return 'matching';
   }
   if (hasFillAnswers && options.length === 0) {
     return 'fill_blank';
@@ -1302,6 +1378,31 @@ export function normalizeCorrectAnswers(
       }
     }
   };
+
+  if (type === 'matching') {
+    // Preserve exact order and allow repeated shared option keys (e.g. ['C', 'B', 'C'])
+    const ordered: string[] = [];
+    const pushOrdered = (str: string) => {
+      const upper = str.trim().toUpperCase();
+      if (!upper) return;
+      const matches = upper.match(/[A-Z]/g);
+      if (matches) {
+        for (const m of matches) {
+          if (validKeys.size === 0 || validKeys.has(m)) {
+            ordered.push(m);
+          }
+        }
+      }
+    };
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (typeof item === 'string') pushOrdered(item);
+      }
+    } else if (typeof raw === 'string') {
+      pushOrdered(raw);
+    }
+    return ordered;
+  }
 
   if (Array.isArray(raw)) {
     for (const item of raw) {
@@ -1516,10 +1617,14 @@ export function parseAiQuestionsResponse(
       .trim() || rawStem;
 
     const options = normalizeOptions(rec.options);
+    const prelimSubQuestions = normalizeMatchingSubQuestionsRaw(
+      rec.subQuestions,
+      options
+    );
     const prelimCorrect = normalizeCorrectAnswers(
       rec.correctAnswers ?? rec.answer,
       options,
-      'multiple'
+      prelimSubQuestions.length > 0 ? 'matching' : 'multiple'
     );
     const hasRawFillAnswers =
       Array.isArray(rec.answers) && rec.answers.length > 0;
@@ -1527,16 +1632,36 @@ export function parseAiQuestionsResponse(
       rec.type,
       options,
       prelimCorrect,
-      hasRawFillAnswers
+      hasRawFillAnswers,
+      prelimSubQuestions.length > 0
     );
     const isObjective = type === 'single' || type === 'multiple';
+    const isMatching = type === 'matching';
     const isFillBlank = type === 'fill_blank';
-    const finalOptions = isObjective ? options : [];
-    const correctAnswers = normalizeCorrectAnswers(
-      rec.correctAnswers ?? rec.answer,
-      finalOptions,
-      type
-    );
+    const finalOptions = isObjective || isMatching ? options : [];
+    const fallbackMatchingAnswers = isMatching
+      ? normalizeCorrectAnswers(
+          rec.correctAnswers ?? rec.answer,
+          finalOptions,
+          'matching'
+        )
+      : [];
+    const subQuestions = isMatching
+      ? normalizeMatchingSubQuestionsRaw(
+          rec.subQuestions,
+          finalOptions,
+          fallbackMatchingAnswers
+        )
+      : undefined;
+    const correctAnswers = isMatching
+      ? subQuestions && subQuestions.length > 0
+        ? subQuestions.map((sq) => sq.answer)
+        : fallbackMatchingAnswers
+      : normalizeCorrectAnswers(
+          rec.correctAnswers ?? rec.answer,
+          finalOptions,
+          type
+        );
     const fillAnswers = isFillBlank
       ? normalizeFillBlankAnswersRaw(
           rec.answers ?? rec.blanks,
@@ -1561,7 +1686,9 @@ export function parseAiQuestionsResponse(
       typeof rec.answerSummary === 'string' ? rec.answerSummary.trim() : '';
     if (answerSummary === '待补充参考答案') answerSummary = '';
     if (!answerSummary) {
-      if (isObjective && correctAnswers.length > 0) {
+      if (isMatching && subQuestions && subQuestions.length > 0) {
+        answerSummary = formatMatchingAnswerSummary(subQuestions);
+      } else if (isObjective && correctAnswers.length > 0) {
         if (correctAnswers.length === 1) {
           const matched = finalOptions.find((o) => o.key === correctAnswers[0]);
           answerSummary = matched
@@ -1595,6 +1722,7 @@ export function parseAiQuestionsResponse(
       chapterLabel,
       stem,
       options: finalOptions,
+      ...(subQuestions ? { subQuestions } : {}),
       correctAnswers,
       answers: fillAnswers,
       answerSummary,
@@ -1673,10 +1801,19 @@ function buildChaptersAndQuestions(
   const questions: Question[] = drafts.map((d, index) => {
     const ch = getOrCreateChapter(d.chapterLabel);
     const isObjective = d.type === 'single' || d.type === 'multiple';
+    const isMatching = d.type === 'matching';
     const isFillBlank = d.type === 'fill_blank';
     const normalizedFillAnswers = isFillBlank
       ? normalizeFillBlankAnswersRaw(d.answers, d.stem, d.answerSummary)
       : undefined;
+    const normalizedSubQuestions = isMatching
+      ? normalizeMatchingSubQuestionsRaw(d.subQuestions, d.options, d.correctAnswers)
+      : undefined;
+    const finalCorrectAnswers = isMatching
+      ? (normalizedSubQuestions ?? []).map((sq) => sq.answer)
+      : isObjective
+      ? d.correctAnswers
+      : [];
     return {
       id: makeId(`q${startOrder + index}`),
       order: startOrder + index,
@@ -1684,12 +1821,18 @@ function buildChaptersAndQuestions(
       chapterLabel: ch.title,
       type: d.type,
       stem: d.stem.trim(),
-      options: isObjective ? d.options : undefined,
-      correctAnswers: isObjective ? d.correctAnswers : [],
+      options: isObjective || isMatching ? d.options : undefined,
+      subQuestions:
+        isMatching && normalizedSubQuestions && normalizedSubQuestions.length > 0
+          ? normalizedSubQuestions
+          : undefined,
+      correctAnswers: finalCorrectAnswers,
       answers: normalizedFillAnswers,
       answerSummary:
         d.answerSummary.trim() ||
-        (normalizedFillAnswers
+        (isMatching && normalizedSubQuestions && normalizedSubQuestions.length > 0
+          ? formatMatchingAnswerSummary(normalizedSubQuestions)
+          : normalizedFillAnswers
           ? formatFillBlankSummary(normalizedFillAnswers)
           : '待补充参考答案'),
       explanation: d.explanation.trim() || '暂未提供详细解析，可点击右下角 AI 助教生成详解。',
@@ -1819,24 +1962,42 @@ export function parseImportedBankJson(rawJson: string): QuestionBank {
     const stem = typeof rec.stem === 'string' ? rec.stem.trim() : '';
     if (!stem) continue;
     const options = normalizeOptions(rec.options);
+    const prelimSubs = normalizeMatchingSubQuestionsRaw(rec.subQuestions, options);
     const prelimCorrect = normalizeCorrectAnswers(
       rec.correctAnswers,
       options,
-      'multiple'
+      prelimSubs.length > 0 ? 'matching' : 'multiple'
     );
     const hasRawFillAnswers =
       Array.isArray(rec.answers) && rec.answers.length > 0;
     const type: QuestionType =
       typeof rec.type === 'string' && VALID_TYPES.includes(rec.type as QuestionType)
         ? (rec.type as QuestionType)
-        : normalizeType(rec.type, options, prelimCorrect, hasRawFillAnswers);
+        : normalizeType(
+            rec.type,
+            options,
+            prelimCorrect,
+            hasRawFillAnswers,
+            prelimSubs.length > 0
+          );
     const isObjective = type === 'single' || type === 'multiple';
+    const isMatching = type === 'matching';
     const isFillBlank = type === 'fill_blank';
-    const correctAnswers = normalizeCorrectAnswers(
-      rec.correctAnswers,
-      options,
-      type
-    );
+    const fallbackMatchingAnswers = isMatching
+      ? normalizeCorrectAnswers(rec.correctAnswers, options, 'matching')
+      : [];
+    const subQuestions = isMatching
+      ? normalizeMatchingSubQuestionsRaw(
+          rec.subQuestions,
+          options,
+          fallbackMatchingAnswers
+        )
+      : undefined;
+    const correctAnswers = isMatching
+      ? subQuestions && subQuestions.length > 0
+        ? subQuestions.map((sq) => sq.answer)
+        : fallbackMatchingAnswers
+      : normalizeCorrectAnswers(rec.correctAnswers, options, type);
     const fillAnswers = isFillBlank
       ? normalizeFillBlankAnswersRaw(
           rec.answers ?? rec.blanks,
@@ -1853,12 +2014,15 @@ export function parseImportedBankJson(rawJson: string): QuestionBank {
           ? rec.chapterLabel.trim()
           : '综合练习',
       stem,
-      options: isObjective ? options : [],
+      options: isObjective || isMatching ? options : [],
+      ...(subQuestions ? { subQuestions } : {}),
       correctAnswers,
       answers: fillAnswers,
       answerSummary:
         typeof rec.answerSummary === 'string' && rec.answerSummary.trim()
           ? rec.answerSummary.trim()
+          : isMatching && subQuestions && subQuestions.length > 0
+          ? formatMatchingAnswerSummary(subQuestions)
           : isFillBlank && fillAnswers
           ? formatFillBlankSummary(fillAnswers)
           : correctAnswers.join('、') || '待补充参考答案',
@@ -1896,10 +2060,16 @@ function normalizeQuestionDedupeKey(q: Question): string {
   const optionsSig = (q.options ?? [])
     .map((o) => `${o.key.trim().toUpperCase()}:${norm(o.text)}`)
     .join('|');
-  const correctSig = [...q.correctAnswers]
-    .map((c) => c.trim().toUpperCase())
-    .sort()
-    .join(',');
+  const subSig = (q.subQuestions ?? [])
+    .map((sq) => `${norm(sq.stem)}=${sq.answer.trim().toUpperCase()}`)
+    .join('|');
+  const correctSig =
+    q.type === 'matching'
+      ? q.correctAnswers.map((c) => c.trim().toUpperCase()).join(',')
+      : [...q.correctAnswers]
+          .map((c) => c.trim().toUpperCase())
+          .sort()
+          .join(',');
   const fillSig = (q.answers ?? [])
     .map((syns) => syns.map(norm).sort().join('/'))
     .join(';');
@@ -1907,7 +2077,7 @@ function normalizeQuestionDedupeKey(q: Question): string {
     q.type === 'term' || q.type === 'short' || q.type === 'case'
       ? norm(q.answerSummary)
       : '';
-  return `${q.type}::${norm(q.stem)}::${optionsSig}::${correctSig}::${fillSig}::${summarySig}`;
+  return `${q.type}::${norm(q.stem)}::${optionsSig}::${subSig}::${correctSig}::${fillSig}::${summarySig}`;
 }
 
 export interface MergeBanksOptions {
@@ -2040,6 +2210,9 @@ export function mergeQuestionBanks(
         chapterId: targetCh.id,
         chapterLabel: targetCh.title,
         options: q.options ? q.options.map((o) => ({ ...o })) : undefined,
+        subQuestions: q.subQuestions
+          ? q.subQuestions.map((sq) => ({ ...sq }))
+          : undefined,
         correctAnswers: [...q.correctAnswers],
         answers: q.answers ? q.answers.map((syns) => [...syns]) : undefined,
       });

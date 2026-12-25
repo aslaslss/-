@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   AlertTriangle,
@@ -27,7 +28,11 @@ import {
   questionToRepairInput,
   type RepairedQuestionSuggestion,
 } from '../utils/questionRepair';
-import { formatFillBlankSummary } from '../utils/importUtils';
+import {
+  formatFillBlankSummary,
+  formatMatchingAnswerSummary,
+} from '../utils/importUtils';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 interface QuestionRepairModalProps {
   open: boolean;
@@ -55,6 +60,9 @@ function buildFormSuggestion(q: Question): RepairedQuestionSuggestion {
     chapterLabel: q.chapterLabel,
     stem: q.stem,
     options: q.options ? q.options.map((o) => ({ ...o })) : [],
+    subQuestions: q.subQuestions
+      ? q.subQuestions.map((sq) => ({ ...sq }))
+      : undefined,
     correctAnswers: [...q.correctAnswers],
     answers: q.answers ? q.answers.map((syns) => [...syns]) : undefined,
     answerSummary: q.answerSummary,
@@ -84,6 +92,8 @@ export function QuestionRepairModal({
   const [aiSuggestion, setAiSuggestion] =
     useState<RepairedQuestionSuggestion | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  useBodyScrollLock(Boolean(open && question && draft && activeBank));
 
   useEffect(() => {
     if (!open || !question) {
@@ -128,7 +138,9 @@ export function QuestionRepairModal({
   }, [question, draft]);
 
   const customChannelReady =
-    aiConfig.provider === 'builtin'
+    aiConfig.provider === 'site_free'
+      ? true
+      : aiConfig.provider === 'builtin'
       ? (aiConfig.geminiApiKey ?? '').trim().length > 0
       : aiConfig.customBaseUrl.trim().length > 0 &&
         aiConfig.customApiKey.trim().length > 0 &&
@@ -137,6 +149,7 @@ export function QuestionRepairModal({
   if (!open || !question || !draft || !activeBank) return null;
 
   const isObj = draft.type === 'single' || draft.type === 'multiple';
+  const isMatching = draft.type === 'matching';
   const isFill = draft.type === 'fill_blank';
 
   const handleRunAiRepair = async () => {
@@ -203,15 +216,18 @@ export function QuestionRepairModal({
     setDraft({
       ...aiSuggestion,
       options: aiSuggestion.options.map((o) => ({ ...o })),
+      subQuestions: aiSuggestion.subQuestions?.map((sq) => ({ ...sq })),
       correctAnswers: [...aiSuggestion.correctAnswers],
       answers: aiSuggestion.answers?.map((s) => [...s]),
     });
     setAiSuggestion(null);
   };
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-5 bg-black/55 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[65] flex items-center justify-center p-2.5 sm:p-5 bg-black/55 backdrop-blur-[2px] touch-none"
       role="dialog"
       aria-modal="true"
       aria-label="单题闪电修题"
@@ -224,7 +240,7 @@ export function QuestionRepairModal({
         className="w-full max-w-3xl max-h-[92dvh] bg-surface border border-line rounded-2xl shadow-2xl flex flex-col overflow-hidden text-ink"
       >
         {/* Header */}
-        <header className="px-4 sm:px-6 py-3.5 border-b border-line bg-surface shrink-0 flex flex-wrap items-center justify-between gap-2">
+        <header className="px-4 sm:px-6 py-3.5 border-b border-line bg-surface shrink-0 touch-none flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-brand-soft border border-brand-border flex items-center justify-center shrink-0">
               <Wrench className="w-4 h-4 text-brand-text" aria-hidden="true" />
@@ -267,7 +283,7 @@ export function QuestionRepairModal({
         </header>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-4 sm:px-6 py-4 space-y-4">
           {activeBank.isBuiltin && (
             <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
               当前题库为<strong>内置只读示例题库</strong>。你可以直接编辑或用 AI 生成修复方案；点击保存时将一键<strong>「另存为自定义修复副本并切换」</strong>，原学习进度与收藏会 1:1 完整保留到新副本。
@@ -446,32 +462,48 @@ export function QuestionRepairModal({
                       if (!prev) return prev;
                       const nextObj =
                         nextType === 'single' || nextType === 'multiple';
+                      const nextMatch = nextType === 'matching';
                       const nextFill = nextType === 'fill_blank';
+                      const nextOptions =
+                        (nextObj || nextMatch) && prev.options.length === 0
+                          ? [
+                              { key: 'A', text: '' },
+                              { key: 'B', text: '' },
+                              { key: 'C', text: '' },
+                              { key: 'D', text: '' },
+                              ...(nextMatch ? [{ key: 'E', text: '' }] : []),
+                            ]
+                          : nextObj || nextMatch
+                          ? prev.options
+                          : [];
+                      const nextSubs = nextMatch
+                        ? prev.subQuestions && prev.subQuestions.length >= 2
+                          ? prev.subQuestions
+                          : [
+                              { id: 'sub-1', stem: '', answer: 'A' },
+                              { id: 'sub-2', stem: '', answer: 'B' },
+                            ]
+                        : undefined;
                       return {
                         ...prev,
                         type: nextType,
-                        options:
-                          nextObj && prev.options.length === 0
-                            ? [
-                                { key: 'A', text: '' },
-                                { key: 'B', text: '' },
-                                { key: 'C', text: '' },
-                                { key: 'D', text: '' },
-                              ]
-                            : nextObj
-                            ? prev.options
-                            : [],
-                        correctAnswers:
-                          nextType === 'single'
-                            ? prev.correctAnswers.slice(0, 1)
-                            : nextObj
-                            ? prev.correctAnswers
-                            : [],
+                        options: nextOptions,
+                        subQuestions: nextSubs,
+                        correctAnswers: nextMatch
+                          ? (nextSubs ?? []).map((s) => s.answer)
+                          : nextType === 'single'
+                          ? prev.correctAnswers.slice(0, 1)
+                          : nextObj
+                          ? prev.correctAnswers
+                          : [],
                         answers: nextFill
                           ? prev.answers?.length
                             ? prev.answers
                             : [[prev.answerSummary || '']]
                           : undefined,
+                        answerSummary: nextMatch
+                          ? formatMatchingAnswerSummary(nextSubs ?? [])
+                          : prev.answerSummary,
                       };
                     });
                   }}
@@ -479,6 +511,7 @@ export function QuestionRepairModal({
                 >
                   <option value="single">单选题</option>
                   <option value="multiple">多选题</option>
+                  <option value="matching">配伍题</option>
                   <option value="fill_blank">填空题</option>
                   <option value="term">名词解释</option>
                   <option value="short">简答题</option>
@@ -634,6 +667,197 @@ export function QuestionRepairModal({
                       </div>
                     );
                   })}
+                </div>
+              </div>
+            )}
+
+            {isMatching && (
+              <div className="space-y-3">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-ink-2">
+                      共用备选答案（A–E）
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft((prev) => {
+                          if (!prev) return prev;
+                          const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+                          const nextKey =
+                            letters[prev.options.length] ??
+                            String(prev.options.length + 1);
+                          return {
+                            ...prev,
+                            options: [
+                              ...prev.options,
+                              { key: nextKey, text: '' },
+                            ],
+                          };
+                        })
+                      }
+                      className="inline-flex items-center gap-1 text-brand-text hover:underline cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" aria-hidden="true" />
+                      添加备选项
+                    </button>
+                  </div>
+                  <div className="space-y-1.5">
+                    {draft.options.map((opt: QuestionOption, idx) => (
+                      <div key={`${opt.key}-${idx}`} className="flex items-center gap-2">
+                        <span className="w-8 h-8 rounded-lg border border-line bg-elevated text-ink-2 text-xs font-mono font-semibold flex items-center justify-center shrink-0">
+                          {opt.key}
+                        </span>
+                        <input
+                          type="text"
+                          value={opt.text}
+                          onChange={(e) =>
+                            setDraft((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    options: prev.options.map((o, j) =>
+                                      j === idx ? { ...o, text: e.target.value } : o
+                                    ),
+                                  }
+                                : prev
+                            )
+                          }
+                          className="flex-1 min-w-0 h-8 px-2.5 text-xs text-ink bg-elevated border border-line rounded-lg focus:outline-none focus:border-brand"
+                        />
+                        {draft.options.length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      options: prev.options.filter((_, j) => j !== idx),
+                                    }
+                                  : prev
+                              )
+                            }
+                            aria-label={`删除备选项 ${opt.key}`}
+                            className="w-7 h-7 flex items-center justify-center text-ink-3 hover:text-err-text cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-ink-2">
+                      配伍小题及标准答案（允许重复选用同一字母）
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft((prev) => {
+                          if (!prev) return prev;
+                          const curr = prev.subQuestions ?? [];
+                          const nextSubs = [
+                            ...curr,
+                            {
+                              id: `sub-${curr.length + 1}`,
+                              stem: '',
+                              answer: prev.options[0]?.key ?? 'A',
+                            },
+                          ];
+                          return {
+                            ...prev,
+                            subQuestions: nextSubs,
+                            correctAnswers: nextSubs.map((s) => s.answer),
+                            answerSummary: formatMatchingAnswerSummary(nextSubs),
+                          };
+                        })
+                      }
+                      className="inline-flex items-center gap-1 text-brand-text hover:underline cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" aria-hidden="true" />
+                      添加小题
+                    </button>
+                  </div>
+                  <div className="space-y-1.5">
+                    {(draft.subQuestions ?? []).map((sq, sqIdx) => (
+                      <div key={sq.id || sqIdx} className="flex items-center gap-2">
+                        <span className="px-2 py-1 rounded-md bg-brand-soft border border-brand-border text-brand-text font-mono font-semibold text-[11px] shrink-0">
+                          ({sqIdx + 1})
+                        </span>
+                        <input
+                          type="text"
+                          value={sq.stem}
+                          placeholder="输入配伍小题干"
+                          onChange={(e) =>
+                            setDraft((prev) => {
+                              if (!prev) return prev;
+                              const nextSubs = (prev.subQuestions ?? []).map(
+                                (s, j) =>
+                                  j === sqIdx ? { ...s, stem: e.target.value } : s
+                              );
+                              return { ...prev, subQuestions: nextSubs };
+                            })
+                          }
+                          className="flex-1 min-w-0 h-8 px-2.5 text-xs text-ink bg-elevated border border-line rounded-lg focus:outline-none focus:border-brand"
+                        />
+                        <select
+                          value={sq.answer}
+                          onChange={(e) =>
+                            setDraft((prev) => {
+                              if (!prev) return prev;
+                              const nextSubs = (prev.subQuestions ?? []).map(
+                                (s, j) =>
+                                  j === sqIdx
+                                    ? { ...s, answer: e.target.value }
+                                    : s
+                              );
+                              return {
+                                ...prev,
+                                subQuestions: nextSubs,
+                                correctAnswers: nextSubs.map((s) => s.answer),
+                                answerSummary: formatMatchingAnswerSummary(nextSubs),
+                              };
+                            })
+                          }
+                          className="w-16 h-8 px-1.5 text-xs font-mono font-semibold text-ink bg-elevated border border-line rounded-lg cursor-pointer"
+                        >
+                          {draft.options.map((o) => (
+                            <option key={o.key} value={o.key}>
+                              {o.key}
+                            </option>
+                          ))}
+                        </select>
+                        {(draft.subQuestions?.length ?? 0) > 2 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft((prev) => {
+                                if (!prev) return prev;
+                                const nextSubs = (prev.subQuestions ?? []).filter(
+                                  (_, j) => j !== sqIdx
+                                );
+                                return {
+                                  ...prev,
+                                  subQuestions: nextSubs,
+                                  correctAnswers: nextSubs.map((s) => s.answer),
+                                  answerSummary:
+                                    formatMatchingAnswerSummary(nextSubs),
+                                };
+                              })
+                            }
+                            aria-label={`删除第 ${sqIdx + 1} 小题`}
+                            className="w-7 h-7 flex items-center justify-center text-ink-3 hover:text-err-text cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}
@@ -806,6 +1030,7 @@ export function QuestionRepairModal({
           </button>
         </footer>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

@@ -1,7 +1,9 @@
 import type { AiProviderConfig } from '../types/quiz';
+import { getOrCreateChatClientId } from './chatRoomClient';
 
 export const GEMINI_MANUAL_API_KEY_STORAGE_KEY = 'gemini_manual_api_key_v1';
 export const GEMINI_PROXY_BASE = '/api/gemini';
+export const PUBLIC_GEMINI_PROXY_BASE = '/api/public-gemini';
 export const GEMINI_DIRECT_BASE = 'https://generativelanguage.googleapis.com';
 export const GEMINI_DEFAULT_TIMEOUT_MS = 60_000;
 export const MISSING_GEMINI_KEY_ERROR =
@@ -25,10 +27,16 @@ export interface GeminiContent {
   parts: GeminiPart[];
 }
 
+export interface GeminiThinkingConfig {
+  thinkingLevel?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
+  thinkingBudget?: number;
+}
+
 export interface GeminiGenerationConfig {
   temperature?: number;
   maxOutputTokens?: number;
   responseMimeType?: string;
+  thinkingConfig?: GeminiThinkingConfig;
 }
 
 export interface GeminiEndpointCandidate {
@@ -48,12 +56,48 @@ export function normalizeGeminiModelId(raw: string): string {
   return cleaned;
 }
 
+export interface GeminiExecutionConfig {
+  useSiteFree: boolean;
+  apiKey: string;
+  model: string;
+  preferProxy: boolean;
+}
+
+export function isGeminiProviderMode(
+  provider: AiProviderConfig['provider']
+): boolean {
+  return provider === 'site_free' || provider === 'builtin';
+}
+
 export function resolveEffectiveGeminiModel(
   config: Pick<AiProviderConfig, 'builtinModel' | 'geminiCustomModel'>
 ): string {
   const custom = normalizeGeminiModelId(config.geminiCustomModel ?? '');
   if (custom) return custom;
   return normalizeGeminiModelId(config.builtinModel || 'gemini-4-hydrogen');
+}
+
+export function resolveGeminiExecutionConfig(
+  aiConfig: AiProviderConfig
+): GeminiExecutionConfig {
+  if (aiConfig.provider === 'site_free') {
+    const model =
+      aiConfig.siteFreeModel === 'gemini-3.1-flash-lite'
+        ? 'gemini-3.1-flash-lite'
+        : 'gemini-3.5-flash-lite';
+    return {
+      useSiteFree: true,
+      apiKey: '',
+      model,
+      preferProxy: true,
+    };
+  }
+  return {
+    useSiteFree: false,
+    apiKey: (aiConfig.geminiApiKey ?? '').trim(),
+    model: resolveEffectiveGeminiModel(aiConfig),
+    preferProxy: aiConfig.geminiUseProxy !== false,
+  };
 }
 
 export function isGeminiKeyMissingError(message: string): boolean {
@@ -271,6 +315,45 @@ export function formatGeminiClientError(
     : `请求 Google Gemini 失败（HTTP ${status}），请稍后重试。`;
 }
 
+export function formatSiteFreeClientError(
+  status: number,
+  detailOrRaw: string
+): string {
+  const detail = extractGeminiErrorDetail(detailOrRaw);
+  // Preserve clear Chinese gateway messages returned directly by /api/public-gemini/*
+  if (detail && /[\u4e00-\u9fff]/.test(detail)) {
+    return detail;
+  }
+  if (status === 403) {
+    return '免Key公共池仅开放 Gemini 3.5 Flash Lite 与 Gemini 3.1 Flash Lite，高阶模型请切换至「Gemini Key」填入个人密钥使用。';
+  }
+  if (status === 429) {
+    return '免Key公共池当前请求较频繁（429），请稍后重试，或切至「Gemini Key」填入个人密钥使用。';
+  }
+  if (status === 503) {
+    return '免Key公共池当前较繁忙或暂未就绪（503），请稍后重试，或切至「Gemini Key」填入个人密钥使用。';
+  }
+  return formatGeminiClientError(status, detailOrRaw, true);
+}
+
+function shouldRethrowFormattedGeminiError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const msg = err.message;
+  return (
+    msg.includes('Google Gemini') ||
+    msg.includes('Cloudflare') ||
+    msg.includes('API Key') ||
+    msg.includes('安全过滤') ||
+    msg.includes('模型') ||
+    msg.includes('免Key公共池') ||
+    msg.includes('公共池') ||
+    msg.includes('公共免费通道') ||
+    msg.includes('站长') ||
+    msg.includes('免费通道') ||
+    msg.includes('HTTP ')
+  );
+}
+
 function createAbortWithTimeout(
   timeoutMs: number,
   externalSignal?: AbortSignal
@@ -304,6 +387,103 @@ function createAbortWithTimeout(
       externalSignal?.removeEventListener('abort', forwardAbort);
     },
   };
+}
+
+function createStreamAbortWithTimeouts(
+  idleTimeoutMs: number,
+  maxTotalTimeoutMs: number,
+  externalSignal?: AbortSignal
+): {
+  signal: AbortSignal;
+  touch: () => void;
+  getTimeoutReason: () => 'idle' | 'total' | null;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  let timeoutReason: 'idle' | 'total' | null = null;
+  let cleaned = false;
+  let idleTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  let totalTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+
+  const armIdleTimer = () => {
+    if (cleaned) return;
+    if (idleTimer !== null) {
+      globalThis.clearTimeout(idleTimer);
+    }
+    idleTimer = globalThis.setTimeout(() => {
+      timeoutReason = 'idle';
+      controller.abort();
+    }, idleTimeoutMs);
+  };
+
+  armIdleTimer();
+  totalTimer = globalThis.setTimeout(() => {
+    timeoutReason = 'total';
+    controller.abort();
+  }, maxTotalTimeoutMs);
+
+  const forwardAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      cleaned = true;
+      if (idleTimer !== null) globalThis.clearTimeout(idleTimer);
+      if (totalTimer !== null) globalThis.clearTimeout(totalTimer);
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', forwardAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    touch: () => {
+      armIdleTimer();
+    },
+    getTimeoutReason: () => timeoutReason,
+    cleanup: () => {
+      cleaned = true;
+      if (idleTimer !== null) {
+        globalThis.clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      if (totalTimer !== null) {
+        globalThis.clearTimeout(totalTimer);
+        totalTimer = null;
+      }
+      externalSignal?.removeEventListener('abort', forwardAbort);
+    },
+  };
+}
+
+export function isThinkingConfigUnsupportedError(
+  status: number,
+  rawText: string
+): boolean {
+  if (status !== 400) return false;
+  const detail = extractGeminiErrorDetail(rawText);
+  const combined = `${rawText ?? ''} ${detail}`.toLowerCase();
+  return (
+    combined.includes('thinkingconfig') ||
+    combined.includes('thinking_config') ||
+    combined.includes('thinkinglevel') ||
+    combined.includes('thinking_level') ||
+    combined.includes('thinkingbudget') ||
+    combined.includes('thinking_budget') ||
+    (combined.includes('thinking') &&
+      (combined.includes('not supported') ||
+        combined.includes('unsupported') ||
+        combined.includes('unknown name') ||
+        combined.includes('invalid') ||
+        combined.includes('cannot find field')))
+  );
+}
+
+function stripThinkingConfig(
+  config?: GeminiGenerationConfig
+): GeminiGenerationConfig | undefined {
+  if (!config || !config.thinkingConfig) return config;
+  const { thinkingConfig: _removed, ...rest } = config;
+  return Object.keys(rest).length > 0 ? rest : undefined;
 }
 
 export async function fetchGeminiWithSmartRouting(params: {
@@ -369,6 +549,303 @@ export async function fetchGeminiWithSmartRouting(params: {
   throw lastNetworkError instanceof Error
     ? lastNetworkError
     : new Error('无法连接 Google Gemini 接口，请检查网络或代理设置。');
+}
+
+export interface PublicGeminiModelQuota {
+  id: 'gemini-3.5-flash-lite' | 'gemini-3.1-flash-lite';
+  used: number;
+  limit: number;
+  remaining: number;
+}
+
+export interface PublicGeminiStatusInfo {
+  available: boolean;
+  enabled: boolean;
+  sameOriginProxy: boolean;
+  dateKey: string;
+  models: PublicGeminiModelQuota[];
+  totalUsed: number;
+  totalLimit: number;
+  storageMode?: 'github' | 'memory';
+}
+
+function normalizePublicGeminiStatusPayload(
+  raw: unknown
+): PublicGeminiStatusInfo {
+  const rec = (raw && typeof raw === 'object' ? raw : {}) as Record<
+    string,
+    unknown
+  >;
+  const available = Boolean(rec.available);
+  const enabled = typeof rec.enabled === 'boolean' ? rec.enabled : true;
+  const sameOriginProxy =
+    typeof rec.sameOriginProxy === 'boolean' ? rec.sameOriginProxy : true;
+  const dateKey = typeof rec.dateKey === 'string' ? rec.dateKey : '';
+  const storageMode =
+    rec.storageMode === 'github' || rec.storageMode === 'memory'
+      ? rec.storageMode
+      : undefined;
+
+  const defaultModels: PublicGeminiModelQuota[] = [
+    { id: 'gemini-3.5-flash-lite', used: 0, limit: 500, remaining: 500 },
+    { id: 'gemini-3.1-flash-lite', used: 0, limit: 500, remaining: 500 },
+  ];
+
+  let models: PublicGeminiModelQuota[] = defaultModels;
+  if (Array.isArray(rec.models) && rec.models.length > 0) {
+    const first = rec.models[0];
+    if (typeof first === 'string') {
+      models = rec.models
+        .filter(
+          (m): m is 'gemini-3.5-flash-lite' | 'gemini-3.1-flash-lite' =>
+            m === 'gemini-3.5-flash-lite' || m === 'gemini-3.1-flash-lite'
+        )
+        .map((id) => ({ id, used: 0, limit: 500, remaining: 500 }));
+    } else {
+      const parsedModels: PublicGeminiModelQuota[] = [];
+      for (const item of rec.models) {
+        if (!item || typeof item !== 'object') continue;
+        const mRec = item as Record<string, unknown>;
+        if (
+          mRec.id !== 'gemini-3.5-flash-lite' &&
+          mRec.id !== 'gemini-3.1-flash-lite'
+        ) {
+          continue;
+        }
+        const limit =
+          typeof mRec.limit === 'number' && Number.isFinite(mRec.limit)
+            ? Math.max(1, Math.floor(mRec.limit))
+            : 500;
+        const used =
+          typeof mRec.used === 'number' && Number.isFinite(mRec.used)
+            ? Math.max(0, Math.floor(mRec.used))
+            : 0;
+        const remaining =
+          typeof mRec.remaining === 'number' && Number.isFinite(mRec.remaining)
+            ? Math.max(0, Math.floor(mRec.remaining))
+            : Math.max(0, limit - used);
+        parsedModels.push({ id: mRec.id, used, limit, remaining });
+      }
+      if (parsedModels.length > 0) {
+        models = parsedModels;
+      }
+    }
+  }
+
+  const totalUsed =
+    typeof rec.totalUsed === 'number' && Number.isFinite(rec.totalUsed)
+      ? Math.max(0, Math.floor(rec.totalUsed))
+      : models.reduce((s, m) => s + m.used, 0);
+  const totalLimit =
+    typeof rec.totalLimit === 'number' && Number.isFinite(rec.totalLimit)
+      ? Math.max(1, Math.floor(rec.totalLimit))
+      : models.reduce((s, m) => s + m.limit, 0);
+
+  return {
+    available,
+    enabled,
+    sameOriginProxy,
+    dateKey,
+    models,
+    totalUsed,
+    totalLimit,
+    ...(storageMode ? { storageMode } : {}),
+  };
+}
+
+export async function fetchSiteFreeGemini(params: {
+  apiPath: string;
+  method: 'GET' | 'POST';
+  body?: unknown;
+  purpose?: string;
+  extraHeaders?: Record<string, string>;
+  signal: AbortSignal;
+}): Promise<{ response: Response; viaProxy: boolean }> {
+  const cleanPath = params.apiPath.startsWith('/')
+    ? params.apiPath
+    : `/${params.apiPath}`;
+  const headers: Record<string, string> = {
+    'x-client-id': getOrCreateChatClientId(),
+    ...(params.extraHeaders ?? {}),
+  };
+  if (params.purpose && params.purpose.trim()) {
+    headers['x-ai-purpose'] = params.purpose.trim();
+  }
+  if (params.method === 'POST') {
+    headers['Content-Type'] = 'application/json';
+  }
+  const response = await fetch(`${PUBLIC_GEMINI_PROXY_BASE}${cleanPath}`, {
+    method: params.method,
+    headers,
+    signal: params.signal,
+    body: params.method === 'POST' ? JSON.stringify(params.body ?? {}) : undefined,
+  });
+  return { response, viaProxy: true };
+}
+
+export async function fetchPublicGeminiStatus(
+  signal?: AbortSignal
+): Promise<PublicGeminiStatusInfo> {
+  const timeoutHandle = createAbortWithTimeout(12_000, signal);
+  try {
+    const { response } = await fetchSiteFreeGemini({
+      apiPath: '/status',
+      method: 'GET',
+      signal: timeoutHandle.signal,
+    });
+    const rawText = await response.text();
+    if (!response.ok) {
+      throw new Error(formatSiteFreeClientError(response.status, rawText));
+    }
+    return normalizePublicGeminiStatusPayload(JSON.parse(rawText));
+  } finally {
+    timeoutHandle.cleanup();
+  }
+}
+
+export async function fetchAdminPublicGeminiStats(
+  adminPassword: string,
+  signal?: AbortSignal
+): Promise<PublicGeminiStatusInfo> {
+  const timeoutHandle = createAbortWithTimeout(12_000, signal);
+  try {
+    const { response } = await fetchSiteFreeGemini({
+      apiPath: '/admin/stats',
+      method: 'GET',
+      extraHeaders: { 'x-admin-password': adminPassword },
+      signal: timeoutHandle.signal,
+    });
+    const rawText = await response.text();
+    if (!response.ok) {
+      let msg = `获取公共池统计失败（HTTP ${response.status}）`;
+      try {
+        const errObj = JSON.parse(rawText) as { error?: string };
+        if (typeof errObj.error === 'string' && errObj.error) msg = errObj.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    return normalizePublicGeminiStatusPayload(JSON.parse(rawText));
+  } finally {
+    timeoutHandle.cleanup();
+  }
+}
+
+export async function toggleAdminPublicGeminiEnabled(
+  adminPassword: string,
+  enabled: boolean,
+  signal?: AbortSignal
+): Promise<PublicGeminiStatusInfo> {
+  const timeoutHandle = createAbortWithTimeout(15_000, signal);
+  try {
+    const { response } = await fetchSiteFreeGemini({
+      apiPath: '/admin/toggle',
+      method: 'POST',
+      body: { enabled },
+      extraHeaders: { 'x-admin-password': adminPassword },
+      signal: timeoutHandle.signal,
+    });
+    const rawText = await response.text();
+    if (!response.ok) {
+      let msg = `切换免Key公共池状态失败（HTTP ${response.status}）`;
+      try {
+        const errObj = JSON.parse(rawText) as { error?: string };
+        if (typeof errObj.error === 'string' && errObj.error) msg = errObj.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    return normalizePublicGeminiStatusPayload(JSON.parse(rawText));
+  } finally {
+    timeoutHandle.cleanup();
+  }
+}
+
+export async function testSiteFreeGeminiConnection(
+  signal?: AbortSignal
+): Promise<{
+  ok: boolean;
+  available: boolean;
+  enabled: boolean;
+  models: string[];
+  status?: PublicGeminiStatusInfo;
+  message: string;
+}> {
+  const timeoutHandle = createAbortWithTimeout(15_000, signal);
+  try {
+    const { response } = await fetchSiteFreeGemini({
+      apiPath: '/status',
+      method: 'GET',
+      signal: timeoutHandle.signal,
+    });
+    const rawText = await response.text();
+    if (!response.ok) {
+      return {
+        ok: false,
+        available: false,
+        enabled: false,
+        models: [],
+        message: formatSiteFreeClientError(response.status, rawText),
+      };
+    }
+    const statusInfo = normalizePublicGeminiStatusPayload(JSON.parse(rawText));
+    const modelIds = statusInfo.models.map((m) => m.id);
+    if (!statusInfo.enabled) {
+      return {
+        ok: false,
+        available: statusInfo.available,
+        enabled: false,
+        models: modelIds,
+        status: statusInfo,
+        message:
+          '站长已暂时暂停免Key公共池，请切换至「Gemini Key」填入个人密钥，或稍后再试。',
+      };
+    }
+    if (!statusInfo.available) {
+      return {
+        ok: false,
+        available: false,
+        enabled: statusInfo.enabled,
+        models: modelIds,
+        status: statusInfo,
+        message:
+          '免Key公共池暂未配置服务端密钥，请切换至「Gemini Key」填入个人密钥使用。',
+      };
+    }
+    return {
+      ok: true,
+      available: true,
+      enabled: true,
+      models: modelIds,
+      status: statusInfo,
+      message:
+        '免Key公共池状态正常（已走本站同源代理）· 可直接使用 Gemini 3.5 Flash Lite 与 Gemini 3.1 Flash Lite，遇限流自动互补切换。',
+    };
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') {
+      if (timeoutHandle.isTimedOut() && !signal?.aborted) {
+        return {
+          ok: false,
+          available: false,
+          enabled: false,
+          models: [],
+          message: '检测免Key公共池超时，请稍后重试。',
+        };
+      }
+      throw err;
+    }
+    return {
+      ok: false,
+      available: false,
+      enabled: false,
+      models: [],
+      message: '无法连接免Key公共池，请检查网络后重试。',
+    };
+  } finally {
+    timeoutHandle.cleanup();
+  }
 }
 
 export async function fetchGeminiAvailableModels(params: {
@@ -540,6 +1017,8 @@ export async function callGeminiGenerateContent(params: {
   apiKey: string;
   model: string;
   preferProxy?: boolean;
+  useSiteFree?: boolean;
+  purpose?: string;
   contents: GeminiContent[];
   systemInstruction?: string;
   generationConfig?: GeminiGenerationConfig;
@@ -551,33 +1030,64 @@ export async function callGeminiGenerateContent(params: {
   usedModel: string;
   viaProxy: boolean;
 }> {
+  const useSiteFree = Boolean(params.useSiteFree);
   const apiKey = params.apiKey.trim();
-  if (!apiKey) {
+  if (!useSiteFree && !apiKey) {
     throw new Error(MISSING_GEMINI_KEY_ERROR);
   }
-  const modelId = normalizeGeminiModelId(params.model) || 'gemini-4-hydrogen';
+  const modelId =
+    normalizeGeminiModelId(params.model) ||
+    (useSiteFree ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen');
+  const effectiveTimeoutMs = params.timeoutMs ?? GEMINI_DEFAULT_TIMEOUT_MS;
   const timeoutHandle = createAbortWithTimeout(
-    params.timeoutMs ?? GEMINI_DEFAULT_TIMEOUT_MS,
+    effectiveTimeoutMs,
     params.signal
   );
 
   try {
-    const { response, viaProxy } = await fetchGeminiWithSmartRouting({
-      apiPath: `/v1beta/models/${encodeURIComponent(modelId)}:generateContent`,
-      apiKey,
-      preferProxy: params.preferProxy !== false,
-      method: 'POST',
-      body: buildGenerateContentBody({
+    const requestOnce = async (generationConfig?: GeminiGenerationConfig) => {
+      const apiPath = `/v1beta/models/${encodeURIComponent(modelId)}:generateContent`;
+      const body = buildGenerateContentBody({
         contents: params.contents,
         systemInstruction: params.systemInstruction,
-        generationConfig: params.generationConfig,
-      }),
-      signal: timeoutHandle.signal,
-    });
+        generationConfig,
+      });
+      const { response, viaProxy } = useSiteFree
+        ? await fetchSiteFreeGemini({
+            apiPath,
+            method: 'POST',
+            body,
+            purpose: params.purpose,
+            signal: timeoutHandle.signal,
+          })
+        : await fetchGeminiWithSmartRouting({
+            apiPath,
+            apiKey,
+            preferProxy: params.preferProxy !== false,
+            method: 'POST',
+            body,
+            signal: timeoutHandle.signal,
+          });
+      const rawText = await response.text();
+      return { response, viaProxy, rawText };
+    };
 
-    const rawText = await response.text();
+    let attempt = await requestOnce(params.generationConfig);
+    if (
+      !attempt.response.ok &&
+      params.generationConfig?.thinkingConfig &&
+      isThinkingConfigUnsupportedError(attempt.response.status, attempt.rawText)
+    ) {
+      attempt = await requestOnce(stripThinkingConfig(params.generationConfig));
+    }
+
+    const { response, viaProxy, rawText } = attempt;
     if (!response.ok) {
-      throw new Error(formatGeminiClientError(response.status, rawText, viaProxy));
+      throw new Error(
+        useSiteFree
+          ? formatSiteFreeClientError(response.status, rawText)
+          : formatGeminiClientError(response.status, rawText, viaProxy)
+      );
     }
 
     let parsed: unknown;
@@ -596,29 +1106,34 @@ export async function callGeminiGenerateContent(params: {
       );
     }
 
+    const servedModel =
+      (useSiteFree ? response.headers.get('x-public-gemini-model') : null) ||
+      modelId;
+
     return {
       text,
       truncated: finishReason === 'MAX_TOKENS',
-      usedModel: modelId,
+      usedModel: servedModel,
       viaProxy,
     };
   } catch (err) {
     if ((err as Error)?.name === 'AbortError') {
       if (timeoutHandle.isTimedOut() && !params.signal?.aborted) {
-        throw new Error('请求 Google Gemini 超时（60秒熔断），请稍后重试或切换「Gemini 3.1 Flash Lite」。');
+        const secs = Math.max(1, Math.round(effectiveTimeoutMs / 1000));
+        throw new Error(
+          `请求 Google Gemini 超时（${secs}秒熔断），请稍后重试或切换「Gemini 3.1 Flash Lite」。`
+        );
       }
       throw err;
     }
-    if (
-      err instanceof Error &&
-      (err.message.includes('Google Gemini') ||
-        err.message.includes('Cloudflare') ||
-        err.message.includes('API Key') ||
-        err.message.includes('模型'))
-    ) {
+    if (shouldRethrowFormattedGeminiError(err)) {
       throw err;
     }
-    throw new Error('连接 Google Gemini 失败，请检查网络或代理设置后重试。');
+    throw new Error(
+      useSiteFree
+        ? '连接免Key公共池失败，请检查网络或稍后重试。'
+        : '连接 Google Gemini 失败，请检查网络或代理设置后重试。'
+    );
   } finally {
     timeoutHandle.cleanup();
   }
@@ -628,44 +1143,98 @@ export async function streamGeminiGenerateContent(params: {
   apiKey: string;
   model: string;
   preferProxy?: boolean;
+  useSiteFree?: boolean;
+  purpose?: string;
   contents: GeminiContent[];
   systemInstruction?: string;
   generationConfig?: GeminiGenerationConfig;
   onDelta: (delta: string) => void;
   signal?: AbortSignal;
   timeoutMs?: number;
+  idleTimeoutMs?: number;
+  maxTotalTimeoutMs?: number;
 }): Promise<{
   fullText: string;
+  truncated: boolean;
+  finishReason?: string;
   usedModel: string;
   viaProxy: boolean;
 }> {
+  const useSiteFree = Boolean(params.useSiteFree);
   const apiKey = params.apiKey.trim();
-  if (!apiKey) {
+  if (!useSiteFree && !apiKey) {
     throw new Error(MISSING_GEMINI_KEY_ERROR);
   }
-  const modelId = normalizeGeminiModelId(params.model) || 'gemini-4-hydrogen';
-  const timeoutHandle = createAbortWithTimeout(
-    params.timeoutMs ?? GEMINI_DEFAULT_TIMEOUT_MS,
+  const modelId =
+    normalizeGeminiModelId(params.model) ||
+    (useSiteFree ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen');
+  const idleTimeoutMs =
+    params.idleTimeoutMs ?? params.timeoutMs ?? GEMINI_DEFAULT_TIMEOUT_MS;
+  const maxTotalTimeoutMs =
+    params.maxTotalTimeoutMs ?? Math.max(idleTimeoutMs, 300_000);
+  const timeoutHandle = createStreamAbortWithTimeouts(
+    idleTimeoutMs,
+    maxTotalTimeoutMs,
     params.signal
   );
 
   try {
-    const { response, viaProxy } = await fetchGeminiWithSmartRouting({
-      apiPath: `/v1beta/models/${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse`,
-      apiKey,
-      preferProxy: params.preferProxy !== false,
-      method: 'POST',
-      body: buildGenerateContentBody({
+    const openStreamOnce = async (generationConfig?: GeminiGenerationConfig) => {
+      const apiPath = `/v1beta/models/${encodeURIComponent(
+        modelId
+      )}:streamGenerateContent?alt=sse`;
+      const body = buildGenerateContentBody({
         contents: params.contents,
         systemInstruction: params.systemInstruction,
-        generationConfig: params.generationConfig,
-      }),
-      signal: timeoutHandle.signal,
-    });
+        generationConfig,
+      });
+      return useSiteFree
+        ? fetchSiteFreeGemini({
+            apiPath,
+            method: 'POST',
+            body,
+            purpose: params.purpose,
+            signal: timeoutHandle.signal,
+          })
+        : fetchGeminiWithSmartRouting({
+            apiPath,
+            apiKey,
+            preferProxy: params.preferProxy !== false,
+            method: 'POST',
+            body,
+            signal: timeoutHandle.signal,
+          });
+    };
+
+    let { response, viaProxy } = await openStreamOnce(params.generationConfig);
 
     if (!response.ok) {
       const rawErr = await response.text().catch(() => '');
-      throw new Error(formatGeminiClientError(response.status, rawErr, viaProxy));
+      if (
+        params.generationConfig?.thinkingConfig &&
+        isThinkingConfigUnsupportedError(response.status, rawErr)
+      ) {
+        timeoutHandle.touch();
+        const retried = await openStreamOnce(
+          stripThinkingConfig(params.generationConfig)
+        );
+        response = retried.response;
+        viaProxy = retried.viaProxy;
+        if (!response.ok) {
+          const retryErr = await response.text().catch(() => '');
+          throw new Error(
+            useSiteFree
+              ? formatSiteFreeClientError(response.status, retryErr)
+              : formatGeminiClientError(response.status, retryErr, viaProxy)
+          );
+        }
+      } else {
+        throw new Error(
+          useSiteFree
+            ? formatSiteFreeClientError(response.status, rawErr)
+            : formatGeminiClientError(response.status, rawErr, viaProxy)
+        );
+      }
     }
 
     if (!response.body) {
@@ -676,6 +1245,8 @@ export async function streamGeminiGenerateContent(params: {
     const decoder = new TextDecoder('utf-8');
     let buffer = '';
     let fullText = '';
+    let lastFinishReason: string | undefined;
+    let lastBlockReason: string | undefined;
 
     const processLine = (rawLine: string) => {
       const trimmed = rawLine.trim();
@@ -691,11 +1262,21 @@ export async function streamGeminiGenerateContent(params: {
       const errObj = (parsed as { error?: { message?: unknown; code?: unknown } })?.error;
       if (errObj) {
         const code = typeof errObj.code === 'number' ? errObj.code : response.status;
+        const payloadStr = JSON.stringify({ error: errObj });
         throw new Error(
-          formatGeminiClientError(code, JSON.stringify({ error: errObj }), viaProxy)
+          useSiteFree
+            ? formatSiteFreeClientError(code, payloadStr)
+            : formatGeminiClientError(code, payloadStr, viaProxy)
         );
       }
-      const { text } = extractTextFromGeminiCandidatePayload(parsed);
+      const { text, finishReason, blockReason } =
+        extractTextFromGeminiCandidatePayload(parsed);
+      if (finishReason) {
+        lastFinishReason = finishReason;
+      }
+      if (blockReason) {
+        lastBlockReason = blockReason;
+      }
       if (text) {
         fullText += text;
         params.onDelta(text);
@@ -705,6 +1286,7 @@ export async function streamGeminiGenerateContent(params: {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      timeoutHandle.touch();
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() ?? '';
@@ -717,25 +1299,48 @@ export async function streamGeminiGenerateContent(params: {
       processLine(buffer);
     }
 
-    return { fullText, usedModel: modelId, viaProxy };
+    if (!fullText.trim() && lastBlockReason) {
+      throw new Error(
+        `内容触发安全过滤拦截（${lastBlockReason}），请调整输入后重试。`
+      );
+    }
+
+    const servedModel =
+      (useSiteFree ? response.headers.get('x-public-gemini-model') : null) ||
+      modelId;
+
+    return {
+      fullText,
+      truncated: lastFinishReason === 'MAX_TOKENS',
+      finishReason: lastFinishReason,
+      usedModel: servedModel,
+      viaProxy,
+    };
   } catch (err) {
     if ((err as Error)?.name === 'AbortError') {
-      if (timeoutHandle.isTimedOut() && !params.signal?.aborted) {
-        throw new Error('请求 Google Gemini 超时（60秒熔断），请稍后重试或切换「Gemini 3.1 Flash Lite」。');
+      const reason = timeoutHandle.getTimeoutReason();
+      if (reason && !params.signal?.aborted) {
+        if (reason === 'total') {
+          const totalSecs = Math.max(1, Math.round(maxTotalTimeoutMs / 1000));
+          throw new Error(
+            `请求 Google Gemini 总耗时超过上限（${totalSecs}秒），建议缩短分段或切换「Gemini 3.1 Flash Lite」。`
+          );
+        }
+        const idleSecs = Math.max(1, Math.round(idleTimeoutMs / 1000));
+        throw new Error(
+          `请求 Google Gemini 响应空闲超时（连续 ${idleSecs} 秒无新内容），请稍后重试或切换「Gemini 3.1 Flash Lite」。`
+        );
       }
       throw err;
     }
-    if (
-      err instanceof Error &&
-      (err.message.includes('Google Gemini') ||
-        err.message.includes('Cloudflare') ||
-        err.message.includes('API Key') ||
-        err.message.includes('安全过滤') ||
-        err.message.includes('模型'))
-    ) {
+    if (shouldRethrowFormattedGeminiError(err)) {
       throw err;
     }
-    throw new Error('连接 Google Gemini 失败，请检查网络或代理设置后重试。');
+    throw new Error(
+      useSiteFree
+        ? '连接免Key公共池失败，请检查网络或稍后重试。'
+        : '连接 Google Gemini 失败，请检查网络或代理设置后重试。'
+    );
   } finally {
     timeoutHandle.cleanup();
   }

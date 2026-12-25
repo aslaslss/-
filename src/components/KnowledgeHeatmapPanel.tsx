@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -33,6 +33,10 @@ import {
   type WrongTopicHeatmapItem,
   type WrongTopicHeatmapRange,
 } from '../utils/quizLogic';
+import {
+  loadHeatmapWrongRange,
+  saveHeatmapWrongRange,
+} from '../utils/storage';
 
 interface KnowledgeHeatmapPanelProps {
   chapters: ChapterInfo[];
@@ -90,7 +94,7 @@ function WrongTopicTooltip({ active, payload }: WrongBarTooltipProps) {
         <span className="font-semibold text-ink text-right">
           {item.questionCount} 题
         </span>
-        <span className="text-ink-3">最近出错：</span>
+        <span className="text-ink-3">最后出错：</span>
         <span className="font-medium text-ink-2 text-right">
           {formatLastWrongTime(item.lastWrongAt)}
         </span>
@@ -137,10 +141,16 @@ export function KnowledgeHeatmapPanel({
   onRedrillModule,
   onOpenAiTargetedQuiz,
 }: KnowledgeHeatmapPanelProps) {
-  const [wrongRange, setWrongRange] = useState<WrongTopicHeatmapRange>('today');
+  const [wrongRange, setWrongRange] = useState<WrongTopicHeatmapRange>(() =>
+    loadHeatmapWrongRange()
+  );
   const [selectedWrongTopic, setSelectedWrongTopic] = useState<string | null>(
     null
   );
+
+  useEffect(() => {
+    saveHeatmapWrongRange(wrongRange);
+  }, [wrongRange]);
 
   const isDark = DARK_THEMES.has(theme);
 
@@ -478,7 +488,7 @@ export function KnowledgeHeatmapPanel({
                       {activeWrongDetail.typeBreakdown
                         .map((t) => `${t.label} ${t.count} 题`)
                         .join(' · ')}
-                      {' ｜ '}最近出错：
+                      {' ｜ '}最后出错：
                       {formatLastWrongTime(activeWrongDetail.lastWrongAt)}
                     </p>
                   </div>

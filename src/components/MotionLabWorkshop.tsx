@@ -26,7 +26,8 @@ import type { WrongReactionStyle } from '../types/companion';
 import {
   MISSING_GEMINI_KEY_ERROR,
   callGeminiGenerateContent,
-  resolveEffectiveGeminiModel,
+  isGeminiProviderMode,
+  resolveGeminiExecutionConfig,
 } from '../utils/geminiClient';
 import { formatGeminiModelDisplayName } from '../utils/chatHelpers';
 import { buildMotionScriptPrompts } from '../utils/aiPrompts';
@@ -284,6 +285,9 @@ export function MotionLabWorkshop({
   }, [storeRev]);
 
   const activeAiChannelLabel = useMemo(() => {
+    if (aiConfig.provider === 'site_free') {
+      return `免Key公共池 · ${formatGeminiModelDisplayName(aiConfig)}`;
+    }
     if (aiConfig.provider === 'custom') {
       const m = aiConfig.customModel.trim() || '未填模型';
       return `自定义渠道 · ${m}`;
@@ -585,7 +589,8 @@ export function MotionLabWorkshop({
       let generatedCode = '';
       let usedModelLabel = '';
 
-      if (aiConfig.provider === 'builtin') {
+      if (isGeminiProviderMode(aiConfig.provider)) {
+        const execCfg = resolveGeminiExecutionConfig(aiConfig);
         const { systemInstruction, userPrompt } = buildMotionScriptPrompts({
           prompt: trimmedPrompt,
           templateId: selectedTemplate,
@@ -595,9 +600,10 @@ export function MotionLabWorkshop({
           currentCode: refineMode ? codeDraft : undefined,
         });
         const { text, usedModel } = await callGeminiGenerateContent({
-          apiKey: (aiConfig.geminiApiKey ?? '').trim(),
-          model: resolveEffectiveGeminiModel(aiConfig),
-          preferProxy: aiConfig.geminiUseProxy !== false,
+          apiKey: execCfg.apiKey,
+          model: execCfg.model,
+          preferProxy: execCfg.preferProxy,
+          useSiteFree: execCfg.useSiteFree,
           systemInstruction,
           contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
           generationConfig: {
